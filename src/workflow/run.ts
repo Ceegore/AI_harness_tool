@@ -34,6 +34,8 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
           state = { ...state, latestObservedHeadCommit: commit };
         },
         onTransition: async (machine, event) => {
+          await assertProjectLockFresh(projectRoot, config, map);
+          if (event !== "CHECKPOINT_COMPLETE") await assertGitCheckpoint(repository, phaseBaseline);
           state = { ...state, phaseId: phase.id, stage: runtimeStage(machine), updatedAt: new Date().toISOString() };
           await store.writeState(state);
           await store.event({ timestamp: new Date().toISOString(), type: event, message: machine.lastMessage ?? event });
