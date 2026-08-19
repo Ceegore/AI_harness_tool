@@ -1,0 +1,23 @@
+import path from "node:path";
+import { HarnessError } from "../errors.js";
+import { type OpenCodeGateway } from "./types.js";
+
+/** Verifies only values that the pinned SDK can retrieve from the effective server state. */
+export async function verifyManagedOpenCodeBaseline(gateway: OpenCodeGateway, expectedProjectRoot: string): Promise<void> {
+  const [serverPath, effective] = await Promise.all([gateway.projectPath(), gateway.effectiveState()]);
+  if (path.resolve(serverPath) !== path.resolve(expectedProjectRoot)) fail("OpenCode server project root does not match the requested project.");
+  const config = record(effective.config, "effective config");
+  if (config.autoupdate !== false || config.formatter !== false || config.lsp !== false || config.share !== "disabled") fail("Effective OpenCode safety configuration is not active.");
+  if (!Array.isArray(config.instructions) || config.instructions.length > 0) fail("Effective OpenCode instructions must be an empty array.");
+  if (!Array.isArray(effective.lsp) || effective.lsp.length > 0) fail("OpenCode LSP must be disabled for an unattended run.");
+  if (!Array.isArray(effective.formatter) || effective.formatter.some((item) => record(item, "formatter status").enabled === true)) fail("OpenCode formatters must be disabled for an unattended run.");
+  const mcp = record(effective.mcp, "MCP status");
+  if (Object.values(mcp).some((entry) => record(entry, "MCP status entry").status !== "disabled")) fail("No OpenCode MCP server may be enabled for an unattended run.");
+  if (!Array.isArray(effective.toolIds) || effective.toolIds.some((tool) => typeof tool !== "string")) fail("OpenCode tool inventory could not be verified.");
+}
+
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(`OpenCode ${label} returned an invalid payload.`);
+  return value as Record<string, unknown>;
+}
+function fail(message: string): never { throw new HarnessError("BLOCKED", "fatal", `OPENCODE_EFFECTIVE_CONFIG_UNVERIFIED: ${message}`); }

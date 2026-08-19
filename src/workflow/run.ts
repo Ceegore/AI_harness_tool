@@ -2,6 +2,7 @@ import { type HarnessConfig } from "../config/schema.js";
 import { assertCleanStart, assertGitCheckpoint, commitPhaseCheckpoint, createGitCheckpoint, getGitHead } from "../git/index.js";
 import { SdkOpenCodeGateway } from "../opencode/gateway.js";
 import { scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
+import { verifyManagedOpenCodeBaseline } from "../opencode/verify.js";
 import { startManagedServer } from "../opencode/server.js";
 import { assertProjectLockFresh } from "../project/lock.js";
 import { materializePhasePacket } from "../project/materialize.js";
@@ -26,6 +27,7 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
   const server = await startManagedServer(projectRoot, config);
   const gateway = new SdkOpenCodeGateway(server.url, projectRoot);
   try {
+    await verifyManagedOpenCodeBaseline(gateway, projectRoot);
     const phaseRange = selectPhases(map, config);
     for (const phase of phaseRange) {
       const packet = await materializePhasePacket(projectRoot, config, map, phase.id);

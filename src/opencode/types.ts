@@ -2,11 +2,13 @@ export interface ModelRef { providerId: string; modelId: string }
 export interface SessionRef { id: string; title: string }
 export type SessionRuntimeStatus = "busy" | "idle" | "retry" | "unknown";
 export interface SessionMessage { readonly raw: unknown }
+export interface EffectiveOpenCodeState { config: unknown; mcp: unknown; lsp: unknown; formatter: unknown; toolIds: unknown }
 
 export interface OpenCodeGateway {
   health(): Promise<boolean>;
   projectPath(): Promise<string>;
   listProviders(): Promise<unknown>;
+  effectiveState(): Promise<EffectiveOpenCodeState>;
   createSession(title: string): Promise<SessionRef>;
   getSession(id: string): Promise<SessionRef | null>;
   getSessionMessages(id: string): Promise<SessionMessage[]>;

@@ -1,6 +1,6 @@
 import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk";
 import { HarnessError } from "../errors.js";
-import { type ModelRef, type OpenCodeGateway, type SessionMessage, type SessionRef, type SessionRuntimeStatus } from "./types.js";
+import { type EffectiveOpenCodeState, type ModelRef, type OpenCodeGateway, type SessionMessage, type SessionRef, type SessionRuntimeStatus } from "./types.js";
 
 export class SdkOpenCodeGateway implements OpenCodeGateway {
   private readonly client: OpencodeClient;
@@ -8,6 +8,13 @@ export class SdkOpenCodeGateway implements OpenCodeGateway {
   public async health(): Promise<boolean> { try { await this.projectPath(); return true; } catch { return false; } }
   public async projectPath(): Promise<string> { const result = await this.client.path.get({ query: { directory: this.directory } }); return requireData(result, "OpenCode path query") as string; }
   public async listProviders(): Promise<unknown> { return requireData(await this.client.provider.list({}), "OpenCode provider listing"); }
+  public async effectiveState(): Promise<EffectiveOpenCodeState> {
+    const query = { directory: this.directory };
+    const [config, mcp, lsp, formatter, toolIds] = await Promise.all([
+      this.client.config.get({ query }), this.client.mcp.status({ query }), this.client.lsp.status({ query }), this.client.formatter.status({ query }), this.client.tool.ids({ query })
+    ]);
+    return { config: requireData(config, "OpenCode effective config"), mcp: requireData(mcp, "OpenCode MCP status"), lsp: requireData(lsp, "OpenCode LSP status"), formatter: requireData(formatter, "OpenCode formatter status"), toolIds: requireData(toolIds, "OpenCode tool inventory") };
+  }
   public async createSession(title: string): Promise<SessionRef> { return asSession(requireData(await this.client.session.create({ body: { title }, query: { directory: this.directory } }), "OpenCode session creation")); }
   public async getSession(id: string): Promise<SessionRef | null> {
     const result = await this.client.session.get({ path: { id }, query: { directory: this.directory } });
