@@ -12,6 +12,7 @@ import { latestRun, readReport, reportJson, reportMarkdown, requestRuntimeContro
 import { runDoctor } from "./doctor/index.js";
 import { createAuditBundle, createCompilerBundle } from "./bundles/index.js";
 import { resolveProjectPath } from "./util/paths.js";
+import { runProject } from "./workflow/run.js";
 
 const VERSION = "0.1.0";
 
@@ -127,6 +128,12 @@ projectOption(program.command("doctor").description("Run read-only local readine
   const report = await runDoctor(await projectRoot(options));
   for (const check of report.checks) console.log(`${check.passed ? "PASS" : "FAIL"} ${check.name}: ${check.message}`);
   if (!report.passed) throw new Error("Doctor found one or more failures.");
+});
+
+projectOption(program.command("run").description("Run the locked phase workflow")).action(async (options) => {
+  const { root, config, map } = await loadProject(options);
+  const state = await runProject(root, config, map);
+  console.log(`Run ${state.runId} finished with ${state.status}.`);
 });
 
 program.hook("preAction", async () => undefined);
