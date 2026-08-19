@@ -39,4 +39,16 @@ describe("runtime resume primitives", () => {
       await expect(transitionRuntimeState({ state: stopped, directory }, "resume")).rejects.toThrow("Cannot resume");
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
+
+  it("persists final-audit progress atomically for a later resume", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oph-resume-"));
+    try {
+      const store = new RuntimeStore(directory);
+      await store.initialize(state());
+      expect(await store.readFinalAuditProgress()).toBeNull();
+      const progress = { schemaVersion: 1 as const, phaseIds: ["phase-1"], regressionAudits: [{ phaseId: "phase-1", status: "PASSED" as const, result: { verdict: "PASS" as const, findings: [], unverifiedRequiredItems: [] } }], crossPhase: "RUNNING" as const, status: "CROSS_PHASE" as const, currentPhaseId: null };
+      await store.writeFinalAuditProgress(progress);
+      await expect(store.readFinalAuditProgress()).resolves.toEqual(progress);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
 });

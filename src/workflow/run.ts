@@ -95,6 +95,7 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
         await waitForRunControl(store);
         await assertProjectLockFresh(projectRoot, config, map);
         await assertGitCheckpoint(repository, finalAuditBaseline);
+        await store.writeFinalAuditProgress(next);
         await store.event({ timestamp: new Date().toISOString(), type: "FINAL_AUDIT_PROGRESS", message: `Final audit is ${next.status}.`, details: result === undefined ? { progress: next } : { progress: next, findings: result.findings, unverifiedRequiredItems: result.unverifiedRequiredItems, verdict: result.verdict } });
       }
     });
@@ -130,8 +131,9 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
   assertSupportedOpenCodeCli(await probeOpenCodeCli());
   const active = await latestRun(projectRoot, config, runId);
   let state = active.state;
-  if (state.status !== "RUNNING" || state.phaseId === null || state.stage === null) throw new Error("No active resumable stage exists for this run.");
-  if (state.stage === "FINAL_AUDIT") throw new Error("Final-audit execution recovery is not yet available through this command.");
+  if (state.status !== "RUNNING" || state.stage === null) throw new Error("No active resumable stage exists for this run.");
+  if (state.stage === "FINAL_AUDIT") return resumeFinalAudit(projectRoot, config, map, active.directory, state);
+  if (state.phaseId === null) throw new Error("No active resumable phase exists for this run.");
   const phase = map.phases.find((item) => item.id === state.phaseId);
   if (phase === undefined) throw new Error("Persisted run phase is not present in the locked project map.");
   const repository = await discoverRepository(projectRoot);
@@ -174,6 +176,53 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
     state = result.completed
       ? { ...state, status: "RUNNING", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null }
       : { ...state, status: "BLOCKED", stage: null, latestError: { code: "RESUME_BLOCKED", message: result.state.blockedReason ?? "Resumed phase did not complete." } };
+    await store.writeState(state);
+    return state;
+  } finally {
+    await gateway?.close().catch(() => undefined);
+    await server?.stop();
+    await lock.release();
+  }
+}
+
+async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map: ProjectMap, directory: string, initialState: RunState): Promise<RunState> {
+  const repository = await discoverRepository(projectRoot);
+  const location = await runtimeRoot(projectRoot, config);
+  const lock = await acquireRuntimeLock(location, initialState.runId);
+  lock.startHeartbeat();
+  const store = new RuntimeStore(directory);
+  let state = initialState;
+  let server: ManagedServer | null = null;
+  let gateway: SdkOpenCodeGateway | null = null;
+  try {
+    server = await startManagedServer(projectRoot, config);
+    gateway = new SdkOpenCodeGateway(server.url, projectRoot);
+    await verifyManagedOpenCodeBaseline(gateway, projectRoot);
+    selectCompletionTransport(config.completionProtocol, await gateway.completionCapabilities());
+    const verification = await runVerification(projectRoot, config, config.verification.finalProfiles);
+    if (verification.some((result) => result.required && result.status !== "PASS")) {
+      state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass during audit resume." } };
+      await store.writeState(state);
+      return state;
+    }
+    const phasePackets = await Promise.all(map.phases.map((phase) => materializePhasePacket(projectRoot, config, map, phase.id)));
+    const baseline = await createGitCheckpoint(repository);
+    const initialProgress = await store.readFinalAuditProgress();
+    const progress = await runFinalAudit({
+      projectRoot, config, projectMap: map, gateway, phasePackets,
+      finalVerificationResults: verification.map(formatVerificationResult),
+      ...(initialProgress === null ? {} : { initialProgress }),
+      onProgress: async (next, result) => {
+        await waitForRunControl(store);
+        await assertProjectLockFresh(projectRoot, config, map);
+        await assertGitCheckpoint(repository, baseline);
+        await store.writeFinalAuditProgress(next);
+        await store.event({ timestamp: new Date().toISOString(), type: "FINAL_AUDIT_RESUME_PROGRESS", message: `Final audit is ${next.status}.`, details: result === undefined ? { progress: next } : { progress: next, findings: result.findings, unverifiedRequiredItems: result.unverifiedRequiredItems, verdict: result.verdict } });
+      }
+    });
+    state = progress.status === "COMPLETE"
+      ? { ...state, status: "COMPLETE", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null }
+      : { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_AUDIT_BLOCKED", message: "Final audit remained blocked after resume." } };
     await store.writeState(state);
     return state;
   } finally {

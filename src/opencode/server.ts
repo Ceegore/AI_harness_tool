@@ -32,7 +32,7 @@ async function waitForServer(url: string, child: ManagedChild, timeoutMs: number
   throw new HarnessError("BLOCKED", "retryable", "OpenCode server did not become ready before its startup timeout.");
 }
 
-function runtimeOverride(): string { return JSON.stringify({ autoupdate: false, formatter: false, lsp: false, instructions: [], share: "disabled" }); }
+function runtimeOverride(): string { return JSON.stringify({ autoupdate: false, formatter: false, lsp: false, instructions: [], plugin: [], share: "disabled" }); }
 
 async function selectFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {

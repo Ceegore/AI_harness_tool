@@ -9,6 +9,7 @@ export async function verifyManagedOpenCodeBaseline(gateway: OpenCodeGateway, ex
   const config = record(effective.config, "effective config");
   if (config.autoupdate !== false || config.formatter !== false || config.lsp !== false || config.share !== "disabled") fail("Effective OpenCode safety configuration is not active.");
   if (!Array.isArray(config.instructions) || config.instructions.length > 0) fail("Effective OpenCode instructions must be an empty array.");
+  if (!Array.isArray(config.plugin) || config.plugin.length > 0) fail("Effective OpenCode plugins must be disabled for an unattended run.");
   if (!Array.isArray(effective.lsp) || effective.lsp.length > 0) fail("OpenCode LSP must be disabled for an unattended run.");
   if (!Array.isArray(effective.formatter) || effective.formatter.some((item) => record(item, "formatter status").enabled === true)) fail("OpenCode formatters must be disabled for an unattended run.");
   const mcp = record(effective.mcp, "MCP status");
