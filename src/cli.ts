@@ -10,6 +10,8 @@ import { materializePhasePacket } from "./project/materialize.js";
 import { loadAndValidateProjectMap } from "./project/validate.js";
 import { latestRun, readReport, reportJson, reportMarkdown, requestRuntimeControl, resetRuntime, writeReport } from "./runtime/control.js";
 import { runDoctor } from "./doctor/index.js";
+import { createAuditBundle, createCompilerBundle } from "./bundles/index.js";
+import { resolveProjectPath } from "./util/paths.js";
 
 const VERSION = "0.1.0";
 
@@ -48,6 +50,30 @@ projectOption(project.command("validate").description("Structurally validate the
 });
 projectOption(project.command("compiler-prompt").description("Print the project compiler contract")).action(async () => console.log(await template("OPH_PROJECT_COMPILER_PROMPT.md")));
 projectOption(project.command("audit-prompt").description("Print the independent compilation audit contract")).action(async () => console.log(await template("OPH_PROJECT_COMPILATION_AUDIT_PROMPT.md")));
+projectOption(project.command("compiler-bundle").description("Create a local compiler input bundle from trusted configured sources").requiredOption("--out <dir>", "Output directory (must not already exist)")).action(async (options) => {
+  const { root, config } = await loadConfigOnly(options);
+  const result = await createCompilerBundle({
+    projectRoot: root,
+    config,
+    outputDir: path.resolve(options.out),
+    compilerPrompt: await template("OPH_PROJECT_COMPILER_PROMPT.md")
+  });
+  console.log(`Created compiler bundle at ${result.outputDir} (${result.files} files, ${result.bytes} bytes).`);
+});
+projectOption(project.command("audit-bundle").description("Create a local independent audit input bundle from trusted configured sources").requiredOption("--out <dir>", "Output directory (must not already exist)")).action(async (options) => {
+  const { root, config } = await loadConfigOnly(options);
+  const mapPath = resolveProjectPath(root, config.projectSpec.manifest);
+  const auditMap = await readFile(mapPath, "utf8").catch(() => undefined);
+  const result = await createAuditBundle({
+    projectRoot: root,
+    config,
+    outputDir: path.resolve(options.out),
+    compilerPrompt: await template("OPH_PROJECT_COMPILER_PROMPT.md"),
+    auditPrompt: await template("OPH_PROJECT_COMPILATION_AUDIT_PROMPT.md"),
+    ...(auditMap === undefined ? {} : { auditMap })
+  });
+  console.log(`Created audit bundle at ${result.outputDir} (${result.files} files, ${result.bytes} bytes).`);
+});
 
 const phase = program.command("phase").description("Phase inspection commands");
 projectOption(phase.command("preview <phaseId>").description("Materialize a phase packet without calling a model")).action(async (phaseId, options) => {
