@@ -1,4 +1,5 @@
 import { type CompletionIdentity, type CompletionResult } from "../completion/completion-protocol.js";
+import { type FinalAuditResult } from "../completion/final-audit.js";
 import { parseSentinelResult, type AssistantMessage } from "../completion/sentinel-parser.js";
 import { newId } from "../util/hash.js";
 import { type OpenCodeGateway } from "../opencode/types.js";
@@ -7,6 +8,8 @@ import { buildResumePrompt, buildStagePrompt, type PromptStage } from "./prompts
 
 export interface StageExecutionRequest { stage: PromptStage; phaseId: string; packet: PhasePacket; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string }
 export interface StageExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: CompletionResult | null; incomplete: boolean }
+export interface FinalAuditExecutionRequest { auditKind: "PHASE_REGRESSION" | "CROSS_PHASE"; phaseId: string | null; prompt: (identity: { stageExecutionId: string; attemptId: string }) => string; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string }
+export interface FinalAuditExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: FinalAuditResult | null; incomplete: boolean }
 
 /** Executes one prompt attempt. A null result is an explicit incomplete state, never success. */
 export async function executeStageAttempt(gateway: OpenCodeGateway, request: StageExecutionRequest): Promise<StageExecutionOutcome> {
@@ -20,12 +23,28 @@ export async function executeStageAttempt(gateway: OpenCodeGateway, request: Sta
   const expected: CompletionIdentity = { stageExecutionId, attemptId, stage: request.stage, phaseId: request.phaseId };
   const messages = await gateway.getSessionMessages(session.id);
   try {
-    const assistantMessages = messages.map((message) => toAssistantMessage(message.raw)).filter((message): message is AssistantMessage => message !== null);
+    const assistantMessages = assistantMessagesFromGateway(messages);
     const result = parseSentinelResult(assistantMessages, attemptId, expected);
     return { stageExecutionId, sessionId: session.id, attemptId, result, incomplete: false };
   } catch {
     return { stageExecutionId, sessionId: session.id, attemptId, result: null, incomplete: true };
   }
+}
+
+export async function executeFinalAuditAttempt(gateway: OpenCodeGateway, request: FinalAuditExecutionRequest): Promise<FinalAuditExecutionOutcome> {
+  const stageExecutionId = request.stageExecutionId ?? newId();
+  const attemptId = newId();
+  const session = request.sessionId === undefined ? await gateway.createSession(`OPH FINAL AUDIT ${request.auditKind}`) : { id: request.sessionId, title: "existing" };
+  await gateway.prompt({ sessionId: session.id, model: request.model, agent: request.agent, text: request.prompt({ stageExecutionId, attemptId }) });
+  const expected: CompletionIdentity = { stageExecutionId, attemptId, stage: "FINAL_AUDIT", phaseId: request.phaseId, auditKind: request.auditKind };
+  try {
+    const result = parseSentinelResult(assistantMessagesFromGateway(await gateway.getSessionMessages(session.id)), attemptId, expected);
+    return result.stage === "FINAL_AUDIT" ? { stageExecutionId, sessionId: session.id, attemptId, result, incomplete: false } : { stageExecutionId, sessionId: session.id, attemptId, result: null, incomplete: true };
+  } catch { return { stageExecutionId, sessionId: session.id, attemptId, result: null, incomplete: true }; }
+}
+
+export function assistantMessagesFromGateway(messages: ReadonlyArray<{ raw: unknown }>): AssistantMessage[] {
+  return messages.map((message) => toAssistantMessage(message.raw)).filter((message): message is AssistantMessage => message !== null);
 }
 
 function toAssistantMessage(raw: unknown): AssistantMessage | null {
