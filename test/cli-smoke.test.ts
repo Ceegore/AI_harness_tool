@@ -32,7 +32,7 @@ describe("CLI smoke checks", () => {
 
   it("shows the required top-level commands in help", () => {
     const help = runCli("--help");
-    for (const command of ["init", "project", "phase", "validate-config", "status", "pause", "stop", "report", "reset-runtime", "doctor"]) {
+    for (const command of ["init", "project", "phase", "validate-config", "status", "pause", "stop", "resume", "report", "reset-runtime", "doctor"]) {
       expect(help).toContain(command);
     }
   });

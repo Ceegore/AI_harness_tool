@@ -13,6 +13,8 @@ import { runDoctor } from "./doctor/index.js";
 import { createAuditBundle, createCompilerBundle } from "./bundles/index.js";
 import { resolveProjectPath } from "./util/paths.js";
 import { runProject } from "./workflow/run.js";
+import { discoverResumableRuns, transitionRuntimeState } from "./runtime/resume.js";
+import type { RuntimeRun } from "./runtime/control.js";
 
 const VERSION = "0.1.0";
 
@@ -106,6 +108,29 @@ for (const control of ["pause", "stop"] as const) {
   });
 }
 
+const resume = projectOption(program.command("resume").description("Resume one paused run (controller recovery is not invoked yet)"))
+  .option("--run <runId>", "Target a specific run")
+  .option("--list", "List resumable runs without changing runtime state");
+resume.action(async (options) => {
+  const { root, config } = await loadConfigOnly(options);
+  const runs = await discoverResumableRuns(root, config);
+  if (options.list) {
+    if (runs.length === 0) { console.log("No resumable runs found."); return; }
+    for (const run of runs) console.log(`${run.state.runId} ${run.state.status} ${run.state.updatedAt}`);
+    return;
+  }
+
+  const selected = options.run
+    ? await latestRun(root, config, options.run)
+    : selectPausedRun(runs);
+  if (selected.state.status !== "PAUSED") {
+    throw new Error(`Cannot resume run '${selected.state.runId}': it is ${selected.state.status.toLowerCase()}, not paused.`);
+  }
+  const state = await transitionRuntimeState(selected, "resume");
+  console.log(`Run ${state.runId} resumed (PAUSED -> RUNNING).`);
+  console.log("Execution-controller recovery is not invoked by this command yet.");
+});
+
 const report = projectOption(program.command("report").description("Render a read-only persisted runtime report"))
   .option("--run <runId>", "Target a specific run").option("--format <format>", "markdown or json", "markdown").option("--out <path>", "Write report to a file");
 report.action(async (options) => {
@@ -185,6 +210,16 @@ function statusText(state: import("./runtime/types.js").RunState): string {
   return [`Project: ${state.projectRoot}`, `Run: ${state.runId}`, `State: ${state.status}`, `Phase: ${state.phaseId ?? "none"}`,
     `Stage: ${state.stage ?? "none"}`, `Updated: ${state.updatedAt}`, `Paused: ${state.paused}`, `Stop requested: ${state.stopRequested}`,
     `Last error: ${state.latestError ? `${state.latestError.code}: ${state.latestError.message}` : "none"}`].join("\n");
+}
+
+function selectPausedRun(runs: RuntimeRun[]): RuntimeRun {
+  const paused = runs.filter((run) => run.state.status === "PAUSED");
+  if (paused.length === 1) return paused[0]!;
+  if (paused.length > 1) {
+    throw new Error(`Multiple paused runs found (${paused.map((run) => run.state.runId).join(", ")}); specify --run <runId>.`);
+  }
+  if (runs.length > 0) throw new Error("No paused run found; resumable runs are currently running.");
+  throw new Error("No resumable run found.");
 }
 
 async function template(name: string): Promise<string> {
