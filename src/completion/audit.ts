@@ -12,4 +12,5 @@ export const AuditResultSchema = z.object(AuditFields).strict().superRefine((val
   if (value.verdict === "PASS" && (blocking || severe)) context.addIssue({ code: "custom", message: "PASS requires no blocking unverified items or critical/high/medium findings", path: ["verdict"] });
 });
 export type Finding = z.output<typeof FindingSchema>;
+export type UnverifiedRequiredItem = z.output<typeof UnverifiedRequiredItemSchema>;
 export type AuditResult = z.output<typeof AuditResultSchema>;
