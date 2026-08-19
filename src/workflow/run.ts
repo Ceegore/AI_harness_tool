@@ -1,6 +1,7 @@
 import { type HarnessConfig } from "../config/schema.js";
 import { assertCleanStart, assertGitCheckpoint, commitPhaseCheckpoint, createGitCheckpoint, getGitHead } from "../git/index.js";
 import { SdkOpenCodeGateway } from "../opencode/gateway.js";
+import { scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
 import { startManagedServer } from "../opencode/server.js";
 import { assertProjectLockFresh } from "../project/lock.js";
 import { materializePhasePacket } from "../project/materialize.js";
@@ -14,6 +15,8 @@ import { type PhaseMachineState } from "./types.js";
 
 export async function runProject(projectRoot: string, config: HarnessConfig, map: ProjectMap): Promise<RunState> {
   await assertProjectLockFresh(projectRoot, config, map);
+  const isolation = await scanProjectOpenCodeIsolation(projectRoot);
+  if (isolation.blocked) throw new Error(`OpenCode isolation preflight blocked: ${isolation.findings.map((finding) => `${finding.code} (${finding.path})`).join(", ")}`);
   const repository = await assertCleanStart(projectRoot);
   const head = await getGitHead(repository);
   const runId = newId();
