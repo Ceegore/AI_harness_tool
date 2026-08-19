@@ -83,11 +83,11 @@ export function beginRegressionAudit(progress: FinalAuditProgress, phaseId?: str
   return { ...progress, status: "REGRESSION_SWEEP", currentPhaseId: target, regressionAudits: progress.regressionAudits.map((item): RegressionAuditProgress => item.phaseId === target ? { phaseId: item.phaseId, status: "RUNNING" } : item) };
 }
 
-export function recordRegressionAudit(progress: FinalAuditProgress, phaseId: string, result: FinalAuditResult): FinalAuditProgress {
+export function recordRegressionAudit(progress: FinalAuditProgress, phaseId: string, result: FinalAuditResult, blockingSeverities: readonly FinalAuditFinding["severity"][] = ["critical", "high", "medium"]): FinalAuditProgress {
   ensureRunnable(progress);
   const audit = requireAudit(progress, phaseId);
   if (audit.status !== "RUNNING" || progress.currentPhaseId !== phaseId) throw new Error(`Regression audit for phase ${phaseId} is not running.`);
-  const blocked = result.verdict === "BLOCKED" || hasBlockingOutcome(result);
+  const blocked = result.verdict === "BLOCKED" || hasBlockingOutcome(result, blockingSeverities);
   const updated: RegressionAuditProgress[] = progress.regressionAudits.map((item): RegressionAuditProgress => item.phaseId === phaseId ? { phaseId: item.phaseId, status: blocked ? "BLOCKED" : "PASSED", result } : item);
   if (blocked) return { ...progress, regressionAudits: updated, status: "BLOCKED", currentPhaseId: phaseId };
   const next = updated.find((item) => item.status !== "PASSED")?.phaseId ?? null;
@@ -102,15 +102,15 @@ export function beginCrossPhaseAudit(progress: FinalAuditProgress): FinalAuditPr
   return { ...progress, status: "CROSS_PHASE", crossPhase: "RUNNING", currentPhaseId: null };
 }
 
-export function recordCrossPhaseAudit(progress: FinalAuditProgress, result: FinalAuditResult): FinalAuditProgress {
+export function recordCrossPhaseAudit(progress: FinalAuditProgress, result: FinalAuditResult, blockingSeverities: readonly FinalAuditFinding["severity"][] = ["critical", "high", "medium"]): FinalAuditProgress {
   if (progress.status === "BLOCKED") throw new Error("Cannot record cross-phase audit on blocked progress.");
   if (progress.crossPhase !== "RUNNING") throw new Error("Cross-phase audit is not running.");
-  const blocked = result.verdict === "BLOCKED" || hasBlockingOutcome(result);
+  const blocked = result.verdict === "BLOCKED" || hasBlockingOutcome(result, blockingSeverities);
   return { ...progress, crossPhase: blocked ? "BLOCKED" : "PASSED", status: blocked ? "BLOCKED" : "COMPLETE", currentPhaseId: null };
 }
 
-export function hasBlockingOutcome(result: FinalAuditResult): boolean {
-  return result.findings.some((finding) => finding.severity !== "low") || result.unverifiedRequiredItems.some((item) => item.blocking);
+export function hasBlockingOutcome(result: FinalAuditResult, blockingSeverities: readonly FinalAuditFinding["severity"][] = ["critical", "high", "medium"]): boolean {
+  return result.findings.some((finding) => blockingSeverities.includes(finding.severity)) || result.unverifiedRequiredItems.some((item) => item.blocking);
 }
 
 function requireAudit(progress: FinalAuditProgress, phaseId: string): RegressionAuditProgress {

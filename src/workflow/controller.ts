@@ -25,7 +25,8 @@ export interface ResumablePhaseControllerInput { initialState?: PhaseMachineStat
 export async function runPhaseController(input: PhaseControllerInput, dependencies: PhaseControllerDependencies, resume: ResumablePhaseControllerInput = {}): Promise<PhaseControllerResult> {
   const execute = dependencies.executeStage ?? executeStageAttempt;
   const verify = dependencies.verify ?? runVerification;
-  const limits = { maxAuditRounds: input.config.workflow.maxAuditRoundsPerPhase, maxRepairRounds: input.config.workflow.maxRepairRoundsPerPhase };
+  const configuredSeverities = input.config.workflow.blockingSeverities ?? ["critical", "high", "medium"];
+  const limits = { maxAuditRounds: input.config.workflow.maxAuditRoundsPerPhase, maxRepairRounds: input.config.workflow.maxRepairRoundsPerPhase, blockingSeverities: configuredSeverities.map((severity) => severity.toUpperCase() as "LOW" | "MEDIUM" | "HIGH" | "CRITICAL") };
   let state = resume.initialState ?? createPhaseState(input.packet.phase.id);
   if (state.phaseId !== input.packet.phase.id) throw new Error("Resumed controller state does not match the materialized phase.");
   let sessionId: string | undefined = resume.sessionId;

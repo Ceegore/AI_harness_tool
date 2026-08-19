@@ -8,6 +8,7 @@ export type FindingSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export interface PhaseMachineLimits {
   readonly maxAuditRounds: number;
   readonly maxRepairRounds: number;
+  readonly blockingSeverities: readonly FindingSeverity[];
 }
 
 export interface PhaseMachineState {
@@ -71,4 +72,5 @@ export type PhaseTransitionResult =
 export const DEFAULT_PHASE_MACHINE_LIMITS: PhaseMachineLimits = {
   maxAuditRounds: 10,
   maxRepairRounds: 12,
+  blockingSeverities: ["MEDIUM", "HIGH", "CRITICAL"],
 };

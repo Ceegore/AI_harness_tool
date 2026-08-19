@@ -33,12 +33,18 @@ describe("phase state machine", () => {
     expect(blocked).toMatchObject({ accepted: true, event: "REPAIR_REQUIRED" });
 
     let state = verify;
-    const limits = { maxAuditRounds: 1, maxRepairRounds: 1 };
+    const limits = { maxAuditRounds: 1, maxRepairRounds: 1, blockingSeverities: ["MEDIUM", "HIGH", "CRITICAL"] as const };
     state = transitionPhase(state, { type: "AUDIT_RESULT", verdict: "FAIL", findings: ["HIGH"] }, limits).state;
     state = transitionPhase(state, { type: "REPAIR_RESULT", verdict: "DONE" }, limits).state;
     state = transitionPhase(state, passVerify, limits).state;
     const overAudit = transitionPhase(state, { type: "AUDIT_RESULT", verdict: "FAIL", findings: ["HIGH"] }, limits);
     expect(overAudit).toMatchObject({ accepted: true, state: { stage: "BLOCKED", blockedReason: "MAX_AUDIT_ROUNDS" } });
+  });
+
+  it("uses the reviewed blocking-severity policy", () => {
+    const state = transitionPhase(transitionPhase(createPhaseState("p"), done).state, passVerify).state;
+    const result = transitionPhase(state, { type: "AUDIT_RESULT", verdict: "PASS", findings: ["LOW"] }, { maxAuditRounds: 1, maxRepairRounds: 1, blockingSeverities: ["LOW"] });
+    expect(result).toMatchObject({ accepted: true, event: "REPAIR_REQUIRED" });
   });
 
   it("rejects checkpoint before audit pass and supports the next phase", () => {

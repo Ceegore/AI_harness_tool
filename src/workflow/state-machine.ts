@@ -1,14 +1,11 @@
 import {
   DEFAULT_PHASE_MACHINE_LIMITS,
   type AuditTransition,
-  type FindingSeverity,
   type PhaseMachineLimits,
   type PhaseMachineState,
   type PhaseTransitionInput,
   type PhaseTransitionResult,
 } from "./types.js";
-
-const blockingSeverities = new Set<FindingSeverity>(["MEDIUM", "HIGH", "CRITICAL"]);
 
 function blocked(state: PhaseMachineState, reason: string): PhaseTransitionResult {
   return { accepted: true, event: "BLOCKED", state: { ...state, stage: "BLOCKED", blockedReason: reason, checkpointEligible: false, lastMessage: reason } };
@@ -24,8 +21,9 @@ function repairState(state: PhaseMachineState, limits: PhaseMachineLimits, messa
   return { accepted: true, event: "REPAIR_REQUIRED", state: { ...state, stage: "REPAIR", repairRounds, checkpointEligible: false, lastMessage: message } };
 }
 
-function auditRequiresRepair(input: AuditTransition): boolean {
-  return input.verdict === "FAIL" || (input.findings ?? []).some((severity) => blockingSeverities.has(severity));
+function auditRequiresRepair(input: AuditTransition, limits: PhaseMachineLimits): boolean {
+  const blocking = new Set(limits.blockingSeverities);
+  return input.verdict === "FAIL" || (input.findings ?? []).some((severity) => blocking.has(severity));
 }
 
 export function createPhaseState(phaseId: string): PhaseMachineState {
@@ -59,7 +57,7 @@ export function transitionPhase(
       if (input.verdict === "BLOCKED") return blocked(state, input.message ?? "AUDIT_BLOCKED");
       const auditRounds = state.auditRounds + 1;
       if (auditRounds > limits.maxAuditRounds) return blocked(state, "MAX_AUDIT_ROUNDS");
-      if (auditRequiresRepair(input)) {
+      if (auditRequiresRepair(input, limits)) {
         const next = repairState({ ...state, auditRounds }, limits, input.message ?? "Audit found repairable findings");
         return next;
       }

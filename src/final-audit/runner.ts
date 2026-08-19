@@ -21,6 +21,7 @@ export interface FinalAuditRunnerInput {
 
 /** Executes every final audit in locked order; any incomplete or blocking outcome stops the run. */
 export async function runFinalAudit(input: FinalAuditRunnerInput): Promise<FinalAuditProgress> {
+  const blockingSeverities = input.config.workflow.blockingSeverities ?? ["critical", "high", "medium"];
   const expectedIds = input.phasePackets.map((packet) => packet.phase.id);
   let progress = input.initialProgress ?? createFinalAuditProgress(expectedIds);
   assertPhaseOrder(progress, expectedIds);
@@ -36,7 +37,7 @@ export async function runFinalAudit(input: FinalAuditRunnerInput): Promise<Final
       prompt: (identity) => buildFinalRegressionAuditPrompt({ ...identity, packet, finalVerificationResults: input.finalVerificationResults })
     });
     if (outcome.incomplete || outcome.result === null) throw new Error(`Final regression audit for ${phaseId} returned no valid completion result.`);
-    progress = recordRegressionAudit(progress, phaseId, outcome.result);
+    progress = recordRegressionAudit(progress, phaseId, outcome.result, blockingSeverities);
     await input.onProgress(progress, outcome.result);
   }
   if (progress.status !== "CROSS_PHASE") return progress;
@@ -57,7 +58,7 @@ export async function runFinalAudit(input: FinalAuditRunnerInput): Promise<Final
     prompt: (identity) => buildCrossPhaseAuditPrompt({ ...identity, authorityPolicy: input.config.projectSpec.authorityPolicy, globalContext, crossPhaseAuditContext: crossPacket.excerpts, phases, finalVerificationResults: input.finalVerificationResults, inspectablePaths: input.phasePackets.flatMap((packet) => packet.supportMaterials) })
   });
   if (outcome.incomplete || outcome.result === null) throw new Error("Cross-phase final audit returned no valid completion result.");
-  progress = recordCrossPhaseAudit(progress, outcome.result);
+  progress = recordCrossPhaseAudit(progress, outcome.result, blockingSeverities);
   await input.onProgress(progress, outcome.result);
   return progress;
 }
