@@ -20,14 +20,18 @@ export interface PhaseControllerInput { projectRoot: string; config: HarnessConf
 export interface PhaseControllerResult { state: PhaseMachineState; completed: boolean; sessionIds: string[] }
 
 /** Runs one complete phase. All transitions are persisted by the caller through onTransition. */
-export async function runPhaseController(input: PhaseControllerInput, dependencies: PhaseControllerDependencies): Promise<PhaseControllerResult> {
+export interface ResumablePhaseControllerInput { initialState?: PhaseMachineState; sessionId?: string; stageExecutionId?: string }
+
+export async function runPhaseController(input: PhaseControllerInput, dependencies: PhaseControllerDependencies, resume: ResumablePhaseControllerInput = {}): Promise<PhaseControllerResult> {
   const execute = dependencies.executeStage ?? executeStageAttempt;
   const verify = dependencies.verify ?? runVerification;
   const limits = { maxAuditRounds: input.config.workflow.maxAuditRoundsPerPhase, maxRepairRounds: input.config.workflow.maxRepairRoundsPerPhase };
-  let state = createPhaseState(input.packet.phase.id);
-  let sessionId: string | undefined;
+  let state = resume.initialState ?? createPhaseState(input.packet.phase.id);
+  if (state.phaseId !== input.packet.phase.id) throw new Error("Resumed controller state does not match the materialized phase.");
+  let sessionId: string | undefined = resume.sessionId;
+  const resumingAudit = resume.initialState?.stage === "AUDIT";
   const sessionIds: string[] = [];
-  const stageExecutionIds: Partial<Record<"IMPLEMENT" | "REPAIR", string>> = {};
+  const stageExecutionIds: Partial<Record<"IMPLEMENT" | "REPAIR" | "AUDIT", string>> = state.stage === "IMPLEMENT" || state.stage === "REPAIR" || state.stage === "AUDIT" ? { [state.stage]: resume.stageExecutionId } : {};
   const continuations: Partial<Record<"IMPLEMENT" | "REPAIR", number>> = {};
   const advance = async (event: Parameters<typeof transitionPhase>[1]): Promise<void> => {
     const transition = transitionPhase(state, event, limits);
@@ -65,8 +69,13 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
       continue;
     }
     if (state.stage === "AUDIT") {
-      sessionId = undefined; // Independent audit always uses a fresh session.
-      const execution = await execute(input.gateway, { stage: "AUDIT", phaseId: input.packet.phase.id, packet: input.packet, model: input.config.models.audit, agent: input.agent });
+      const execution = await execute(input.gateway, {
+        stage: "AUDIT", phaseId: input.packet.phase.id, packet: input.packet, model: input.config.models.audit, agent: input.agent,
+        ...(resumingAudit && sessionId !== undefined ? { sessionId } : {}),
+        ...(stageExecutionIds.AUDIT === undefined ? {} : { stageExecutionId: stageExecutionIds.AUDIT })
+      });
+      stageExecutionIds.AUDIT = execution.stageExecutionId;
+      sessionId = execution.sessionId;
       if (!sessionIds.includes(execution.sessionId)) sessionIds.push(execution.sessionId);
       await dependencies.onAttempt?.({ stageExecutionId: execution.stageExecutionId, attemptId: execution.attemptId, sessionId: execution.sessionId, stage: "AUDIT" });
       if (execution.incomplete || execution.result === null) { await advance({ type: "AUDIT_RESULT", verdict: "BLOCKED", message: "Independent audit ended without a valid completion result." }); continue; }

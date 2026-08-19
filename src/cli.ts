@@ -12,7 +12,7 @@ import { latestRun, readReport, reportJson, reportMarkdown, requestRuntimeContro
 import { runDoctor } from "./doctor/index.js";
 import { createAuditBundle, createCompilerBundle } from "./bundles/index.js";
 import { resolveProjectPath } from "./util/paths.js";
-import { runProject } from "./workflow/run.js";
+import { resumeProject, runProject } from "./workflow/run.js";
 import { discoverResumableRuns, transitionRuntimeState } from "./runtime/resume.js";
 import type { RuntimeRun } from "./runtime/control.js";
 
@@ -108,11 +108,11 @@ for (const control of ["pause", "stop"] as const) {
   });
 }
 
-const resume = projectOption(program.command("resume").description("Resume one paused run (controller recovery is not invoked yet)"))
+const resume = projectOption(program.command("resume").description("Resume one paused persisted run"))
   .option("--run <runId>", "Target a specific run")
   .option("--list", "List resumable runs without changing runtime state");
 resume.action(async (options) => {
-  const { root, config } = await loadConfigOnly(options);
+  const { root, config, map } = await loadProject(options);
   const runs = await discoverResumableRuns(root, config);
   if (options.list) {
     if (runs.length === 0) { console.log("No resumable runs found."); return; }
@@ -128,7 +128,8 @@ resume.action(async (options) => {
   }
   const state = await transitionRuntimeState(selected, "resume");
   console.log(`Run ${state.runId} resumed (PAUSED -> RUNNING).`);
-  console.log("Execution-controller recovery is not invoked by this command yet.");
+  const completed = await resumeProject(root, config, map, state.runId);
+  console.log(`Run ${completed.runId} recovery finished with ${completed.status}.`);
 });
 
 const report = projectOption(program.command("report").description("Render a read-only persisted runtime report"))

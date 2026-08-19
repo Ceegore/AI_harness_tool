@@ -1,5 +1,5 @@
 import { type HarnessConfig } from "../config/schema.js";
-import { assertCleanStart, assertGitCheckpoint, commitPhaseCheckpoint, createGitCheckpoint, getGitHead } from "../git/index.js";
+import { assertCleanStart, assertGitCheckpoint, commitPhaseCheckpoint, createGitCheckpoint, discoverRepository, getGitHead } from "../git/index.js";
 import { SdkOpenCodeGateway } from "../opencode/gateway.js";
 import { assertSupportedOpenCodeCli, probeOpenCodeCli } from "../opencode/cli.js";
 import { scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
@@ -11,6 +11,7 @@ import { type ProjectMap } from "../project/schema.js";
 import { runDirectory, runtimeRoot } from "../runtime/paths.js";
 import { RuntimeStore } from "../runtime/store.js";
 import { acquireRuntimeLock } from "../runtime/lock.js";
+import { latestRun } from "../runtime/control.js";
 import { type RunState } from "../runtime/types.js";
 import { newId } from "../util/hash.js";
 import { runPhaseController } from "./controller.js";
@@ -80,6 +81,66 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     await gateway?.close().catch(() => undefined);
     await server?.stop();
     await runtimeLock.release();
+  }
+}
+
+/** Resumes the persisted active phase without resetting its worktree or re-sending while a session is busy. */
+export async function resumeProject(projectRoot: string, config: HarnessConfig, map: ProjectMap, runId?: string): Promise<RunState> {
+  await assertProjectLockFresh(projectRoot, config, map);
+  const isolation = await scanProjectOpenCodeIsolation(projectRoot);
+  if (isolation.blocked) throw new Error(`OpenCode isolation preflight blocked: ${isolation.findings.map((finding) => `${finding.code} (${finding.path})`).join(", ")}`);
+  assertSupportedOpenCodeCli(await probeOpenCodeCli());
+  const active = await latestRun(projectRoot, config, runId);
+  let state = active.state;
+  if (state.status !== "RUNNING" || state.phaseId === null || state.stage === null) throw new Error("No active resumable stage exists for this run.");
+  if (state.stage === "FINAL_AUDIT") throw new Error("Final-audit execution recovery is not yet available through this command.");
+  const phase = map.phases.find((item) => item.id === state.phaseId);
+  if (phase === undefined) throw new Error("Persisted run phase is not present in the locked project map.");
+  const repository = await discoverRepository(projectRoot);
+  const runtimeLocation = await runtimeRoot(projectRoot, config);
+  const lock = await acquireRuntimeLock(runtimeLocation, state.runId);
+  lock.startHeartbeat();
+  const store = new RuntimeStore(active.directory);
+  let server: ManagedServer | null = null;
+  let gateway: SdkOpenCodeGateway | null = null;
+  try {
+    server = await startManagedServer(projectRoot, config);
+    gateway = new SdkOpenCodeGateway(server.url, projectRoot);
+    await verifyManagedOpenCodeBaseline(gateway, projectRoot);
+    if (state.activeSessionId !== null) {
+      const session = await gateway.getSession(state.activeSessionId);
+      if (session !== null) {
+        const status = await gateway.getSessionRuntimeStatus(state.activeSessionId);
+        if (status === "busy" || status === "retry") return state;
+      }
+    }
+    const packet = await materializePhasePacket(projectRoot, config, map, phase.id);
+    const phaseBaseline = await createGitCheckpoint(repository);
+    const initialState: PhaseMachineState = { phaseId: phase.id, stage: state.stage, auditRounds: 0, repairRounds: 0, checkpointEligible: false, blockedReason: null, lastMessage: "Resuming persisted stage." };
+    const result = await runPhaseController({ projectRoot, config, gateway, packet, agent: "build" }, {
+      checkpoint: async (phaseId) => { await assertGitCheckpoint(repository, phaseBaseline); state = { ...state, latestObservedHeadCommit: await commitPhaseCheckpoint(repository, `${config.git.commitPrefix} ${phaseId}`) }; },
+      onTransition: async (machine, event) => {
+        await waitForRunControl(store);
+        await assertProjectLockFresh(projectRoot, config, map);
+        if (event !== "CHECKPOINT_COMPLETE") await assertGitCheckpoint(repository, phaseBaseline);
+        state = { ...state, phaseId: phase.id, stage: runtimeStage(machine) };
+        await store.writeState(state);
+        await store.event({ timestamp: new Date().toISOString(), type: `RESUME_${event}`, message: machine.lastMessage ?? event });
+      },
+      onAttempt: async (attempt) => {
+        state = { ...state, stage: attempt.stage, stageExecutionId: attempt.stageExecutionId, activeAttemptId: attempt.attemptId, activeSessionId: attempt.sessionId };
+        await store.writeState(state);
+      }
+    }, { initialState, ...(state.activeSessionId === null ? {} : { sessionId: state.activeSessionId }), ...(state.stageExecutionId === null ? {} : { stageExecutionId: state.stageExecutionId }) });
+    state = result.completed
+      ? { ...state, status: "RUNNING", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null }
+      : { ...state, status: "BLOCKED", stage: null, latestError: { code: "RESUME_BLOCKED", message: result.state.blockedReason ?? "Resumed phase did not complete." } };
+    await store.writeState(state);
+    return state;
+  } finally {
+    await gateway?.close().catch(() => undefined);
+    await server?.stop();
+    await lock.release();
   }
 }
 
