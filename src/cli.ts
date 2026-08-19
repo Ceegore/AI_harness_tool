@@ -8,6 +8,8 @@ import { asHarnessError } from "./errors.js";
 import { assertProjectLockFresh, createProjectLock, writeProjectLock } from "./project/lock.js";
 import { materializePhasePacket } from "./project/materialize.js";
 import { loadAndValidateProjectMap } from "./project/validate.js";
+import { latestRun, readReport, reportJson, reportMarkdown, requestRuntimeControl, resetRuntime, writeReport } from "./runtime/control.js";
+import { runDoctor } from "./doctor/index.js";
 
 const VERSION = "0.1.0";
 
@@ -61,6 +63,46 @@ projectOption(phase.command("list").description("List compiled phases")).action(
 
 projectOption(program.command("validate-config").description("Validate openharness.yaml")).action(async (options) => { await loadProject(options); console.log("Configuration and project map are valid."); });
 
+const status = projectOption(program.command("status").description("Show the persisted runtime state")).option("--format <format>", "Output format", "text");
+status.action(async (options) => {
+  const { root, config } = await loadConfigOnly(options);
+  const run = await latestRun(root, config);
+  if (options.format === "json") console.log(JSON.stringify(run.state, null, 2)); else console.log(statusText(run.state));
+});
+
+for (const control of ["pause", "stop"] as const) {
+  const command = projectOption(program.command(control).description(`Request a ${control} from the active runtime`)).option("--run <runId>", "Target a specific run");
+  command.action(async (options) => {
+    const { root, config } = await loadConfigOnly(options);
+    const run = await requestRuntimeControl(root, config, control, options.run);
+    console.log(`${control.toUpperCase()} requested for run ${run.state.runId}.`);
+  });
+}
+
+const report = projectOption(program.command("report").description("Render a read-only persisted runtime report"))
+  .option("--run <runId>", "Target a specific run").option("--format <format>", "markdown or json", "markdown").option("--out <path>", "Write report to a file");
+report.action(async (options) => {
+  const { root, config } = await loadConfigOnly(options);
+  const output = await readReport(await latestRun(root, config, options.run));
+  if (options.format !== "json" && options.format !== "markdown") throw new Error("Report format must be markdown or json.");
+  const rendered = options.format === "json" ? reportJson(output) : reportMarkdown(output);
+  if (options.out) await writeReport(rendered, path.resolve(options.out)); else process.stdout.write(rendered);
+});
+
+const reset = projectOption(program.command("reset-runtime").description("Delete external runtime metadata (never changes Git)")).option("--yes", "Confirm runtime deletion");
+reset.action(async (options) => {
+  if (!options.yes) throw new Error("Refusing to reset runtime without explicit --yes.");
+  const { root, config } = await loadConfigOnly(options);
+  const removed = await resetRuntime(root, config);
+  console.log(`Removed runtime metadata at ${removed}. Current source changes were not reverted.`);
+});
+
+projectOption(program.command("doctor").description("Run read-only local readiness diagnostics")).action(async (options) => {
+  const report = await runDoctor(await projectRoot(options));
+  for (const check of report.checks) console.log(`${check.passed ? "PASS" : "FAIL"} ${check.name}: ${check.message}`);
+  if (!report.passed) throw new Error("Doctor found one or more failures.");
+});
+
 program.hook("preAction", async () => undefined);
 program.parseAsync().catch((error: unknown) => {
   const failure = asHarnessError(error);
@@ -99,6 +141,17 @@ opencodeIsolation: { extensionPolicy: builtins_only }
 run: { startPhase: null, stopAfterPhase: null, allowPartialRun: false }
 acceptedLimitations: []
 `;
+}
+
+async function loadConfigOnly(options: { project: string }) {
+  const root = await projectRoot(options);
+  return { root, config: await loadHarnessConfig(root) };
+}
+
+function statusText(state: import("./runtime/types.js").RunState): string {
+  return [`Project: ${state.projectRoot}`, `Run: ${state.runId}`, `State: ${state.status}`, `Phase: ${state.phaseId ?? "none"}`,
+    `Stage: ${state.stage ?? "none"}`, `Updated: ${state.updatedAt}`, `Paused: ${state.paused}`, `Stop requested: ${state.stopRequested}`,
+    `Last error: ${state.latestError ? `${state.latestError.code}: ${state.latestError.message}` : "none"}`].join("\n");
 }
 
 async function template(name: string): Promise<string> {
