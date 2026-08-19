@@ -39,6 +39,7 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
           state = { ...state, latestObservedHeadCommit: commit };
         },
         onTransition: async (machine, event) => {
+          await waitForRunControl(store);
           await assertProjectLockFresh(projectRoot, config, map);
           if (event !== "CHECKPOINT_COMPLETE") await assertGitCheckpoint(repository, phaseBaseline);
           state = { ...state, phaseId: phase.id, stage: runtimeStage(machine), updatedAt: new Date().toISOString() };
@@ -52,6 +53,11 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     await store.writeState(state);
     return state;
   } catch (error) {
+    if (error instanceof RunStoppedError) {
+      state = { ...state, status: "STOPPED", stage: null, stopRequested: true };
+      await store.writeState(state);
+      return state;
+    }
     state = { ...state, status: "BLOCKED", latestError: { code: "RUN_FAILURE", message: error instanceof Error ? error.message : "Unknown run error." } };
     await store.writeState(state);
     throw error;
@@ -68,4 +74,14 @@ function selectPhases(map: ProjectMap, config: HarnessConfig) {
 }
 function runtimeStage(state: PhaseMachineState): RunState["stage"] {
   return state.stage === "IMPLEMENT" || state.stage === "VERIFY" || state.stage === "AUDIT" || state.stage === "REPAIR" ? state.stage : null;
+}
+
+class RunStoppedError extends Error {}
+async function waitForRunControl(store: RuntimeStore): Promise<void> {
+  for (;;) {
+    const current = await store.readState();
+    if (current.status === "STOPPED" || current.stopRequested) throw new RunStoppedError("Stop was requested.");
+    if (current.status !== "PAUSED" && !current.paused) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
 }
