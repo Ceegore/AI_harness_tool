@@ -7,7 +7,7 @@ import { materializePhasePacket } from "../project/materialize.js";
 import { loadAndValidateProjectMap } from "../project/validate.js";
 import { discoverRepository } from "../git/git.js";
 import { isPathWithin } from "../util/paths.js";
-import { scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
+import { scanGlobalOpenCodeInstructionIsolation, scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
 
 export interface DoctorCheck {
   name: string;
@@ -27,6 +27,7 @@ export async function runDoctor(projectRoot: string): Promise<DoctorReport> {
   checks.push(checkNodeVersion());
   checks.push(await checkGitRepository(root));
   checks.push(await checkOpenCodeIsolation(root));
+  checks.push(await checkGlobalOpenCodeInstructionIsolation());
 
   let config: Awaited<ReturnType<typeof loadHarnessConfig>> | undefined;
   let projectMap: Awaited<ReturnType<typeof loadAndValidateProjectMap>> | undefined;
@@ -72,6 +73,15 @@ export async function runDoctor(projectRoot: string): Promise<DoctorReport> {
   }
 
   return { checks, passed: checks.every((check) => check.passed) };
+}
+
+/** Read-only fail-closed check for global OpenCode rules. */
+export async function checkGlobalOpenCodeInstructionIsolation(): Promise<DoctorCheck> {
+  try {
+    const scan = await scanGlobalOpenCodeInstructionIsolation();
+    if (scan.blocked) return fail("global OpenCode instructions", `blocked by ${scan.findings.map((finding) => finding.path).join(", ")}`);
+    return pass("global OpenCode instructions", "no global OpenCode AGENTS.md detected");
+  } catch (error) { return fail("global OpenCode instructions", message(error)); }
 }
 
 function checkNodeVersion(): DoctorCheck {

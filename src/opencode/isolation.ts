@@ -1,4 +1,5 @@
-import { readFile, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
+import { homedir } from "node:os";
 import { relative, resolve } from "node:path";
 
 export type IsolationFindingKind = "plugin" | "custom_tool" | "agent" | "mode" | "command" | "skill" | "mcp" | "instruction" | "claude_rule";
@@ -15,6 +16,31 @@ export interface OpenCodeIsolationScan {
   readonly projectRoot: string;
   readonly findings: readonly OpenCodeIsolationFinding[];
   readonly blocked: boolean;
+}
+
+/** Finds global rule files that `--pure` alone cannot prove are ignored. */
+export async function scanGlobalOpenCodeInstructionIsolation(roots = globalOpenCodeConfigRoots()): Promise<OpenCodeIsolationScan> {
+  const findings: OpenCodeIsolationFinding[] = [];
+  for (const root of roots) {
+    const candidate = resolve(root, "AGENTS.md");
+    try {
+      await access(candidate);
+      findings.push({ code: "UNTRUSTED_OPENCODE_INSTRUCTION", kind: "instruction", path: candidate, detail: "Global OpenCode AGENTS.md is present." , blocking: true });
+    } catch { /* A missing global rule is safe. */ }
+  }
+  findings.sort((a, b) => a.path.localeCompare(b.path));
+  return { projectRoot: "<global-opencode-config>", findings, blocked: findings.length > 0 };
+}
+
+/** Resolves conventional V1 config locations plus an explicit config directory. */
+export function globalOpenCodeConfigRoots(environment: NodeJS.ProcessEnv = process.env, home = homedir()): string[] {
+  const candidates = [
+    environment.OPENCODE_CONFIG_DIR,
+    environment.XDG_CONFIG_HOME === undefined ? undefined : resolve(environment.XDG_CONFIG_HOME, "opencode"),
+    resolve(home, ".config", "opencode"),
+    environment.APPDATA === undefined ? undefined : resolve(environment.APPDATA, "opencode")
+  ].filter((value): value is string => typeof value === "string" && value.trim() !== "");
+  return [...new Set(candidates.map((root) => resolve(root)))];
 }
 
 const EXTENSION_DIRECTORIES: Readonly<Record<string, IsolationFindingKind>> = {

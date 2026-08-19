@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { scanProjectOpenCodeIsolation } from "../../src/opencode/isolation.js";
+import { globalOpenCodeConfigRoots, scanGlobalOpenCodeInstructionIsolation, scanProjectOpenCodeIsolation } from "../../src/opencode/isolation.js";
 
 const temporaryRoots: string[] = [];
 afterEach(async () => { await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -35,5 +35,17 @@ describe("OpenCode project isolation scan", () => {
   it("is clean for an ordinary project", async () => {
     const result = await scanProjectOpenCodeIsolation(await fixture());
     expect(result).toMatchObject({ blocked: false, findings: [] });
+  });
+
+  it("blocks a global OpenCode AGENTS.md from unattended use", async () => {
+    const root = await fixture();
+    await writeFile(join(root, "AGENTS.md"), "global rule");
+    const result = await scanGlobalOpenCodeInstructionIsolation([root]);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.code).toBe("UNTRUSTED_OPENCODE_INSTRUCTION");
+  });
+
+  it("includes an explicitly configured global OpenCode directory", () => {
+    expect(globalOpenCodeConfigRoots({ OPENCODE_CONFIG_DIR: "C:/safe/opencode" }, "C:/home")).toContain("C:\\safe\\opencode");
   });
 });
