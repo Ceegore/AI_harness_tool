@@ -12,7 +12,7 @@ export interface BundleOptions {
   outputDir: string;
   compilerPrompt: string;
   auditPrompt?: string;
-  auditMap?: string;
+  auditMap?: string | undefined;
 }
 
 export interface BundleResult {

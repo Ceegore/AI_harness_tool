@@ -1,0 +1,85 @@
+import { type CompletionResult } from "../completion/completion-protocol.js";
+import { type AuditResult } from "../completion/audit.js";
+import { type HarnessConfig } from "../config/schema.js";
+import { type OpenCodeGateway } from "../opencode/types.js";
+import { type PhasePacket } from "../project/materialize.js";
+import { executeStageAttempt } from "../stages/executor.js";
+import { type VerificationResult, runVerification } from "../verification/runner.js";
+import { createPhaseState, transitionPhase } from "./state-machine.js";
+import { type PhaseMachineState } from "./types.js";
+
+export interface PhaseControllerDependencies {
+  executeStage?: typeof executeStageAttempt;
+  verify?: typeof runVerification;
+  checkpoint: (phaseId: string) => Promise<void>;
+  onTransition?: (state: PhaseMachineState, event: string) => Promise<void>;
+}
+
+export interface PhaseControllerInput { projectRoot: string; config: HarnessConfig; gateway: OpenCodeGateway; packet: PhasePacket; agent: string }
+export interface PhaseControllerResult { state: PhaseMachineState; completed: boolean; sessionIds: string[] }
+
+/** Runs one complete phase. All transitions are persisted by the caller through onTransition. */
+export async function runPhaseController(input: PhaseControllerInput, dependencies: PhaseControllerDependencies): Promise<PhaseControllerResult> {
+  const execute = dependencies.executeStage ?? executeStageAttempt;
+  const verify = dependencies.verify ?? runVerification;
+  const limits = { maxAuditRounds: input.config.workflow.maxAuditRoundsPerPhase, maxRepairRounds: input.config.workflow.maxRepairRoundsPerPhase };
+  let state = createPhaseState(input.packet.phase.id);
+  let sessionId: string | undefined;
+  const sessionIds: string[] = [];
+  const stageExecutionIds: Partial<Record<"IMPLEMENT" | "REPAIR", string>> = {};
+  const continuations: Partial<Record<"IMPLEMENT" | "REPAIR", number>> = {};
+  const advance = async (event: Parameters<typeof transitionPhase>[1]): Promise<void> => {
+    const transition = transitionPhase(state, event, limits);
+    if (!transition.accepted) throw new Error(`Invalid workflow transition: ${transition.reason}`);
+    state = transition.state;
+    await dependencies.onTransition?.(state, transition.event);
+  };
+  await dependencies.onTransition?.(state, "PHASE_STARTED");
+  while (state.stage !== "BLOCKED" && state.stage !== "CHECKPOINT") {
+    if (state.stage === "IMPLEMENT" || state.stage === "REPAIR") {
+      const stage = state.stage;
+      const execution = await execute(input.gateway, {
+        stage, phaseId: input.packet.phase.id, packet: input.packet, model: stage === "IMPLEMENT" ? input.config.models.implement : input.config.models.repair, agent: input.agent,
+        ...(stageExecutionIds[stage] === undefined ? {} : { stageExecutionId: stageExecutionIds[stage] }),
+        ...(sessionId === undefined ? {} : { sessionId })
+      });
+      stageExecutionIds[stage] = execution.stageExecutionId;
+      sessionId = execution.sessionId;
+      if (!sessionIds.includes(sessionId)) sessionIds.push(sessionId);
+      if (execution.incomplete || execution.result === null) {
+        const continuationCount = (continuations[stage] ?? 0) + 1;
+        continuations[stage] = continuationCount;
+        const exhausted = continuationCount > input.config.workflow.maxContinuationsPerSession;
+        await advance({ type: stage === "IMPLEMENT" ? "IMPLEMENT_RESULT" : "REPAIR_RESULT", verdict: exhausted ? "BLOCKED" : "INCOMPLETE", message: exhausted ? "MAX_CONTINUATIONS_PER_SESSION" : "No valid completion result." });
+        continue;
+      }
+      await advance(resultTransition(execution.result));
+      continue;
+    }
+    if (state.stage === "VERIFY") {
+      const results = await verify(input.projectRoot, input.config, input.packet.verificationProfiles);
+      const failed = results.filter((result) => result.required && result.outcome === "FAIL");
+      await advance({ type: "VERIFY_RESULT", verdict: failed.length === 0 ? "PASS" : "FAIL", message: verificationSummary(results) });
+      continue;
+    }
+    if (state.stage === "AUDIT") {
+      sessionId = undefined; // Independent audit always uses a fresh session.
+      const execution = await execute(input.gateway, { stage: "AUDIT", phaseId: input.packet.phase.id, packet: input.packet, model: input.config.models.audit, agent: input.agent });
+      if (!sessionIds.includes(execution.sessionId)) sessionIds.push(execution.sessionId);
+      if (execution.incomplete || execution.result === null) { await advance({ type: "AUDIT_RESULT", verdict: "BLOCKED", message: "Independent audit ended without a valid completion result." }); continue; }
+      if (execution.result.stage !== "AUDIT") throw new Error("Audit stage returned a mismatched completion result.");
+      const audit: AuditResult = execution.result;
+      await advance({ type: "AUDIT_RESULT", verdict: audit.verdict, findings: audit.findings.map((finding) => finding.severity.toUpperCase() as "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), message: audit.summary });
+      continue;
+    }
+    if (state.stage === "PHASE_PASS") { await dependencies.checkpoint(input.packet.phase.id); await advance({ type: "CHECKPOINT_RESULT", success: true }); }
+  }
+  return { state, completed: state.stage === "CHECKPOINT", sessionIds };
+}
+
+function resultTransition(result: CompletionResult) {
+  if (result.stage === "IMPLEMENT") return { type: "IMPLEMENT_RESULT" as const, verdict: result.verdict, message: result.summary };
+  if (result.stage === "REPAIR") return { type: "REPAIR_RESULT" as const, verdict: result.verdict, message: result.summary };
+  throw new Error(`Unexpected stage completion: ${result.stage}`);
+}
+function verificationSummary(results: VerificationResult[]): string { return results.map((result) => `${result.id}: ${result.outcome}`).join(", "); }
