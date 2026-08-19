@@ -3,12 +3,13 @@ import { assertCleanStart, assertGitCheckpoint, commitPhaseCheckpoint, createGit
 import { SdkOpenCodeGateway } from "../opencode/gateway.js";
 import { scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
 import { verifyManagedOpenCodeBaseline } from "../opencode/verify.js";
-import { startManagedServer } from "../opencode/server.js";
+import { startManagedServer, type ManagedServer } from "../opencode/server.js";
 import { assertProjectLockFresh } from "../project/lock.js";
 import { materializePhasePacket } from "../project/materialize.js";
 import { type ProjectMap } from "../project/schema.js";
 import { runDirectory, runtimeRoot } from "../runtime/paths.js";
 import { RuntimeStore } from "../runtime/store.js";
+import { acquireRuntimeLock } from "../runtime/lock.js";
 import { type RunState } from "../runtime/types.js";
 import { newId } from "../util/hash.js";
 import { runPhaseController } from "./controller.js";
@@ -21,12 +22,17 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
   const repository = await assertCleanStart(projectRoot);
   const head = await getGitHead(repository);
   const runId = newId();
-  const store = new RuntimeStore(runDirectory(await runtimeRoot(projectRoot, config), runId));
+  const runtimeLocation = await runtimeRoot(projectRoot, config);
+  const runtimeLock = await acquireRuntimeLock(runtimeLocation, runId);
+  runtimeLock.startHeartbeat();
+  const store = new RuntimeStore(runDirectory(runtimeLocation, runId));
   let state: RunState = { schemaVersion: 1, runId, projectRoot, status: "RUNNING", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null, paused: false, stopRequested: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), baselineHeadCommit: head.commit, latestObservedHeadCommit: head.commit, latestError: null };
-  await store.initialize(state);
-  const server = await startManagedServer(projectRoot, config);
-  const gateway = new SdkOpenCodeGateway(server.url, projectRoot);
+  let server: ManagedServer | null = null;
+  let gateway: SdkOpenCodeGateway | null = null;
   try {
+    await store.initialize(state);
+    server = await startManagedServer(projectRoot, config);
+    gateway = new SdkOpenCodeGateway(server.url, projectRoot);
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
     const phaseRange = selectPhases(map, config);
     for (const phase of phaseRange) {
@@ -68,7 +74,11 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     state = { ...state, status: "BLOCKED", latestError: { code: "RUN_FAILURE", message: error instanceof Error ? error.message : "Unknown run error." } };
     await store.writeState(state);
     throw error;
-  } finally { await gateway.close().catch(() => undefined); await server.stop(); }
+  } finally {
+    await gateway?.close().catch(() => undefined);
+    await server?.stop();
+    await runtimeLock.release();
+  }
 }
 
 function selectPhases(map: ProjectMap, config: HarnessConfig) {

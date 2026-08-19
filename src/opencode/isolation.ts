@@ -43,8 +43,8 @@ export async function scanProjectOpenCodeIsolation(projectRoot: string): Promise
     if (parts[0]?.toLowerCase() === ".claude" && (parts.length >= 2 || CLAUDE_NAMES.has(lowerName))) {
       add({ code: "UNTRUSTED_OPENCODE_INSTRUCTION", kind: "claude_rule", path: relativePath, detail: "Project-local Claude instruction or skill is present." });
     }
-    if (CLAUDE_NAMES.has(lowerName) || lowerName === "agents.md") {
-      const kind = CLAUDE_NAMES.has(lowerName) ? "claude_rule" : "instruction";
+    if (CLAUDE_NAMES.has(lowerName)) {
+      const kind = "claude_rule";
       add({ code: "UNTRUSTED_OPENCODE_INSTRUCTION", kind, path: relativePath, detail: `Project-local ${entry.name} instruction file is present.` });
     }
     if (entry.isFile() && CONFIG_NAMES.has(lowerName)) await scanConfig(path, relativePath, add);

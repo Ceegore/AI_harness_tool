@@ -16,6 +16,7 @@ export interface ProjectLock {
   manifestSha256: string;
   sources: Array<{ id: string; path: string; sha256: string }>;
   supportMaterials: Array<{ source: string; path: string; sha256: string }>;
+  instructionFiles: Array<{ path: string; sha256: string }>;
 }
 
 export async function createProjectLock(projectRoot: string, config: HarnessConfig, projectMap: ProjectMap): Promise<ProjectLock> {
@@ -23,11 +24,12 @@ export async function createProjectLock(projectRoot: string, config: HarnessConf
     id: source.id, path: source.path, sha256: await hashPortableFile(resolveProjectPath(projectRoot, source.path), source.type !== "directory")
   })));
   const supportMaterials = await freezeSupportMaterials(projectRoot, config, projectMap);
+  const instructionFiles = await freezeProjectInstructions(projectRoot);
   return {
     schemaVersion: 1, textHashPolicy: "text-lf-v1", createdAt: new Date().toISOString(),
     configSha256: await hashPortableFile(path.join(projectRoot, "openharness.yaml"), true),
     manifestSha256: await hashPortableFile(resolveProjectPath(projectRoot, config.projectSpec.manifest), true),
-    sources: sourceHashes, supportMaterials
+    sources: sourceHashes, supportMaterials, instructionFiles
   };
 }
 
@@ -83,11 +85,16 @@ async function hashPortableFile(filePath: string, normalizeText: boolean): Promi
 }
 
 function comparable(lock: ProjectLock): Omit<ProjectLock, "createdAt"> {
-  return { schemaVersion: lock.schemaVersion, textHashPolicy: lock.textHashPolicy, configSha256: lock.configSha256, manifestSha256: lock.manifestSha256, sources: lock.sources, supportMaterials: lock.supportMaterials };
+  return { schemaVersion: lock.schemaVersion, textHashPolicy: lock.textHashPolicy, configSha256: lock.configSha256, manifestSha256: lock.manifestSha256, sources: lock.sources, supportMaterials: lock.supportMaterials, instructionFiles: lock.instructionFiles };
 }
 
 function isProjectLock(value: unknown): value is ProjectLock {
   if (typeof value !== "object" || value === null) return false;
   const item = value as Partial<ProjectLock>;
-  return item.schemaVersion === 1 && item.textHashPolicy === "text-lf-v1" && Array.isArray(item.sources) && Array.isArray(item.supportMaterials);
+  return item.schemaVersion === 1 && item.textHashPolicy === "text-lf-v1" && Array.isArray(item.sources) && Array.isArray(item.supportMaterials) && Array.isArray(item.instructionFiles);
+}
+
+async function freezeProjectInstructions(projectRoot: string): Promise<ProjectLock["instructionFiles"]> {
+  const files = await fg("**/AGENTS.md", { cwd: projectRoot, onlyFiles: true, dot: true, caseSensitiveMatch: false, ignore: ["**/.git/**", "**/node_modules/**"], followSymbolicLinks: false });
+  return Promise.all(files.sort().map(async (file) => ({ path: toPortablePath(file), sha256: await hashPortableFile(path.join(projectRoot, file), true) })));
 }
