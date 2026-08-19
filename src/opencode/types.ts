@@ -9,6 +9,7 @@ export interface OpenCodeGateway {
   projectPath(): Promise<string>;
   listProviders(): Promise<unknown>;
   effectiveState(): Promise<EffectiveOpenCodeState>;
+  completionCapabilities(): Promise<{ structuredOutput: boolean }>;
   createSession(title: string): Promise<SessionRef>;
   getSession(id: string): Promise<SessionRef | null>;
   getSessionMessages(id: string): Promise<SessionMessage[]>;

@@ -15,6 +15,8 @@ export class SdkOpenCodeGateway implements OpenCodeGateway {
     ]);
     return { config: requireData(config, "OpenCode effective config"), mcp: requireData(mcp, "OpenCode MCP status"), lsp: requireData(lsp, "OpenCode LSP status"), formatter: requireData(formatter, "OpenCode formatter status"), toolIds: requireData(toolIds, "OpenCode tool inventory") };
   }
+  /** SDK 1.18.18 prompt types expose no structured-output field; do not guess an undocumented payload. */
+  public async completionCapabilities(): Promise<{ structuredOutput: boolean }> { return { structuredOutput: false }; }
   public async createSession(title: string): Promise<SessionRef> { return asSession(requireData(await this.client.session.create({ body: { title }, query: { directory: this.directory } }), "OpenCode session creation")); }
   public async getSession(id: string): Promise<SessionRef | null> {
     const result = await this.client.session.get({ path: { id }, query: { directory: this.directory } });

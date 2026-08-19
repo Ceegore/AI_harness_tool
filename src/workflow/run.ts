@@ -6,8 +6,11 @@ import { scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
 import { verifyManagedOpenCodeBaseline } from "../opencode/verify.js";
 import { startManagedServer, type ManagedServer } from "../opencode/server.js";
 import { assertProjectLockFresh } from "../project/lock.js";
+import { selectCompletionTransport } from "../completion/protocol-selector.js";
 import { materializePhasePacket } from "../project/materialize.js";
 import { type ProjectMap } from "../project/schema.js";
+import { runFinalAudit } from "../final-audit/runner.js";
+import { runVerification, type VerificationResult } from "../verification/runner.js";
 import { runDirectory, runtimeRoot } from "../runtime/paths.js";
 import { RuntimeStore } from "../runtime/store.js";
 import { acquireRuntimeLock } from "../runtime/lock.js";
@@ -37,9 +40,12 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     server = await startManagedServer(projectRoot, config);
     gateway = new SdkOpenCodeGateway(server.url, projectRoot);
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
+    selectCompletionTransport(config.completionProtocol, await gateway.completionCapabilities());
     const phaseRange = selectPhases(map, config);
+    const phasePackets = [];
     for (const phase of phaseRange) {
       const packet = await materializePhasePacket(projectRoot, config, map, phase.id);
+      phasePackets.push(packet);
       const phaseBaseline = await createGitCheckpoint(repository);
       const result = await runPhaseController({ projectRoot, config, gateway, packet, agent: "build" }, {
         checkpoint: async (phaseId) => {
@@ -65,7 +71,39 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
       state = { ...state, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
       await store.writeState(state);
     }
-    state = { ...state, status: config.run.stopAfterPhase === null ? "COMPLETE" : "PARTIAL_COMPLETE", phaseId: null, stage: null };
+    if (config.run.stopAfterPhase !== null) {
+      state = { ...state, status: "PARTIAL_COMPLETE", phaseId: null, stage: null };
+      await store.writeState(state);
+      return state;
+    }
+    state = { ...state, phaseId: null, stage: "VERIFY", stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
+    await store.writeState(state);
+    const finalVerification = await runVerification(projectRoot, config, config.verification.finalProfiles);
+    const verificationEvidence = finalVerification.map(formatVerificationResult);
+    await store.event({ timestamp: new Date().toISOString(), type: "FINAL_VERIFICATION", message: "Final verification completed.", details: { results: finalVerification } });
+    if (finalVerification.some((result) => result.required && result.status !== "PASS")) {
+      state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass." } };
+      await store.writeState(state);
+      return state;
+    }
+    state = { ...state, stage: "FINAL_AUDIT" };
+    await store.writeState(state);
+    const finalAuditBaseline = await createGitCheckpoint(repository);
+    const progress = await runFinalAudit({
+      projectRoot, config, projectMap: map, gateway, phasePackets, finalVerificationResults: verificationEvidence,
+      onProgress: async (next, result) => {
+        await waitForRunControl(store);
+        await assertProjectLockFresh(projectRoot, config, map);
+        await assertGitCheckpoint(repository, finalAuditBaseline);
+        await store.event({ timestamp: new Date().toISOString(), type: "FINAL_AUDIT_PROGRESS", message: `Final audit is ${next.status}.`, details: result === undefined ? { progress: next } : { progress: next, findings: result.findings, unverifiedRequiredItems: result.unverifiedRequiredItems, verdict: result.verdict } });
+      }
+    });
+    if (progress.status !== "COMPLETE") {
+      state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_AUDIT_BLOCKED", message: "Final audit found blocking findings or unverified required items." } };
+      await store.writeState(state);
+      return state;
+    }
+    state = { ...state, status: "COMPLETE", phaseId: null, stage: null };
     await store.writeState(state);
     return state;
   } catch (error) {
@@ -107,6 +145,7 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
     server = await startManagedServer(projectRoot, config);
     gateway = new SdkOpenCodeGateway(server.url, projectRoot);
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
+    selectCompletionTransport(config.completionProtocol, await gateway.completionCapabilities());
     if (state.activeSessionId !== null) {
       const session = await gateway.getSession(state.activeSessionId);
       if (session !== null) {
@@ -154,6 +193,11 @@ function selectPhases(map: ProjectMap, config: HarnessConfig) {
 }
 function runtimeStage(state: PhaseMachineState): RunState["stage"] {
   return state.stage === "IMPLEMENT" || state.stage === "VERIFY" || state.stage === "AUDIT" || state.stage === "REPAIR" ? state.stage : null;
+}
+
+function formatVerificationResult(result: VerificationResult): string {
+  const duration = `${Math.round(result.durationMs / 1000)}s`;
+  return `${result.id}: ${result.status} (${duration})${result.timedOut ? "; timed out" : ""}${result.output ? ` — ${result.output.slice(0, 500)}` : ""}`;
 }
 
 class RunStoppedError extends Error {}
