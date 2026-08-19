@@ -73,7 +73,7 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
       state = { ...state, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
       await store.writeState(state);
     }
-    if (config.run.stopAfterPhase !== null) {
+    if (phaseRange.length !== map.phases.length) {
       state = { ...state, status: "PARTIAL_COMPLETE", phaseId: null, stage: null };
       await store.writeState(state);
       return state;
@@ -177,16 +177,90 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
         await store.writeState(state);
       }
     }, { initialState, ...(state.activeSessionId === null ? {} : { sessionId: state.activeSessionId }), ...(state.stageExecutionId === null ? {} : { stageExecutionId: state.stageExecutionId }) });
-    state = result.completed
-      ? { ...state, status: "RUNNING", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null }
-      : { ...state, status: "BLOCKED", stage: null, latestError: { code: "RESUME_BLOCKED", message: result.state.blockedReason ?? "Resumed phase did not complete." } };
+    if (!result.completed) {
+      state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "RESUME_BLOCKED", message: result.state.blockedReason ?? "Resumed phase did not complete." } };
+      await store.writeState(state);
+      return state;
+    }
+    state = { ...state, status: "RUNNING", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
     await store.writeState(state);
-    return state;
+    return continueResumedRun({ projectRoot, config, map, phase, packet, gateway, repository, store, state });
   } finally {
     await gateway?.close().catch(() => undefined);
     await server?.stop();
     await lock.release();
   }
+}
+
+interface ResumeContinuationInput {
+  projectRoot: string; config: HarnessConfig; map: ProjectMap; phase: ProjectMap["phases"][number];
+  packet: Awaited<ReturnType<typeof materializePhasePacket>>; gateway: SdkOpenCodeGateway;
+  repository: Awaited<ReturnType<typeof discoverRepository>>; store: RuntimeStore; state: RunState;
+}
+
+/** Continues a recovered phase through the remaining locked range and terminal gates. */
+async function continueResumedRun(input: ResumeContinuationInput): Promise<RunState> {
+  let state = input.state;
+  const range = selectPhases(input.map, input.config);
+  const remaining = selectRemainingPhases(input.map, input.config, input.phase.id);
+  for (const phase of remaining) {
+    const packet = await materializePhasePacket(input.projectRoot, input.config, input.map, phase.id);
+    const baseline = await createGitCheckpoint(input.repository);
+    const result = await runPhaseController({ projectRoot: input.projectRoot, config: input.config, gateway: input.gateway, packet, agent: "build" }, {
+      checkpoint: async (phaseId) => { await assertGitCheckpoint(input.repository, baseline); state = { ...state, latestObservedHeadCommit: await commitPhaseCheckpoint(input.repository, `${input.config.git.commitPrefix} ${phaseId}`) }; },
+      onTransition: async (machine, event) => {
+        await waitForRunControl(input.store);
+        await assertProjectLockFresh(input.projectRoot, input.config, input.map);
+        if (event !== "CHECKPOINT_COMPLETE") await assertGitCheckpoint(input.repository, baseline);
+        state = { ...state, phaseId: phase.id, stage: runtimeStage(machine) };
+        await input.store.writeState(state);
+        await input.store.event({ timestamp: new Date().toISOString(), type: `RESUME_${event}`, message: machine.lastMessage ?? event });
+      },
+      onAttempt: async (attempt) => {
+        state = { ...state, phaseId: phase.id, stage: attempt.stage, stageExecutionId: attempt.stageExecutionId, activeAttemptId: attempt.attemptId, activeSessionId: attempt.sessionId };
+        await input.store.writeState(state);
+      }
+    });
+    if (!result.completed) {
+      state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "RESUME_BLOCKED", message: result.state.blockedReason ?? "Resumed later phase did not complete." } };
+      await input.store.writeState(state);
+      return state;
+    }
+  }
+  if (range.length !== input.map.phases.length) {
+    state = { ...state, status: "PARTIAL_COMPLETE", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
+    await input.store.writeState(state);
+    return state;
+  }
+  const finalPackets = await Promise.all(input.map.phases.map((phase) => materializePhasePacket(input.projectRoot, input.config, input.map, phase.id)));
+  return completeFinalRun(input.projectRoot, input.config, input.map, input.gateway, input.repository, input.store, state, finalPackets, "RESUME_");
+}
+
+async function completeFinalRun(projectRoot: string, config: HarnessConfig, map: ProjectMap, gateway: SdkOpenCodeGateway, repository: Awaited<ReturnType<typeof discoverRepository>>, store: RuntimeStore, initialState: RunState, phasePackets: readonly Awaited<ReturnType<typeof materializePhasePacket>>[], eventPrefix = ""): Promise<RunState> {
+  let state: RunState = { ...initialState, phaseId: null, stage: "VERIFY", stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
+  await store.writeState(state);
+  const verification = await runVerification(projectRoot, config, config.verification.finalProfiles);
+  await store.event({ timestamp: new Date().toISOString(), type: `${eventPrefix}FINAL_VERIFICATION`, message: "Final verification completed.", details: { results: verification } });
+  if (verification.some((result) => result.required && result.status !== "PASS")) {
+    state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass." } };
+    await store.writeState(state);
+    return state;
+  }
+  state = { ...state, stage: "FINAL_AUDIT" };
+  await store.writeState(state);
+  const baseline = await createGitCheckpoint(repository);
+  const progress = await runFinalAudit({ projectRoot, config, projectMap: map, gateway, phasePackets, finalVerificationResults: verification.map(formatVerificationResult), onProgress: async (next, result) => {
+    await waitForRunControl(store);
+    await assertProjectLockFresh(projectRoot, config, map);
+    await assertGitCheckpoint(repository, baseline);
+    await store.writeFinalAuditProgress(next);
+    await store.event({ timestamp: new Date().toISOString(), type: `${eventPrefix}FINAL_AUDIT_PROGRESS`, message: `Final audit is ${next.status}.`, details: result === undefined ? { progress: next } : { progress: next, findings: result.findings, unverifiedRequiredItems: result.unverifiedRequiredItems, verdict: result.verdict } });
+  } });
+  state = progress.status === "COMPLETE"
+    ? { ...state, status: "COMPLETE", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null }
+    : { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_AUDIT_BLOCKED", message: "Final audit found blocking findings or unverified required items." } };
+  await store.writeState(state);
+  return state;
 }
 
 async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map: ProjectMap, directory: string, initialState: RunState): Promise<RunState> {
@@ -243,6 +317,14 @@ function selectPhases(map: ProjectMap, config: HarnessConfig) {
   if (start < 0 || end < start) throw new Error("Configured phase range is invalid.");
   if ((start !== 0 || end !== all.length - 1) && !config.run.allowPartialRun) throw new Error("Partial phase ranges require run.allowPartialRun: true.");
   return all.slice(start, end + 1);
+}
+
+/** Returns only phases after the recovered phase, preserving the locked configured range. */
+export function selectRemainingPhases(map: ProjectMap, config: HarnessConfig, recoveredPhaseId: string): ProjectMap["phases"] {
+  const range = selectPhases(map, config);
+  const index = range.findIndex((phase) => phase.id === recoveredPhaseId);
+  if (index < 0) throw new Error("Persisted phase is outside the configured resume range.");
+  return range.slice(index + 1);
 }
 function runtimeStage(state: PhaseMachineState): RunState["stage"] {
   return state.stage === "IMPLEMENT" || state.stage === "VERIFY" || state.stage === "AUDIT" || state.stage === "REPAIR" ? state.stage : null;
