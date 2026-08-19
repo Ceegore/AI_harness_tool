@@ -14,14 +14,14 @@ async function fixture(): Promise<string> {
 }
 
 describe("OpenCode project isolation scan", () => {
-  it("reports extension directories and instruction files without changing them", async () => {
+  it("reports extensions while leaving lockable project AGENTS.md untouched", async () => {
     const root = await fixture();
     await mkdir(join(root, ".opencode", "plugins"), { recursive: true });
     await writeFile(join(root, ".opencode", "plugins", "example.ts"), "export default {};");
     await writeFile(join(root, "AGENTS.md"), "project instructions");
     const result = await scanProjectOpenCodeIsolation(root);
     expect(result.blocked).toBe(true);
-    expect(result.findings.map((finding) => finding.code)).toEqual(["UNTRUSTED_OPENCODE_EXTENSION", "UNTRUSTED_OPENCODE_INSTRUCTION"]);
+    expect(result.findings.map((finding) => finding.code)).toEqual(["UNTRUSTED_OPENCODE_EXTENSION"]);
     expect(await import("node:fs/promises").then(({ readFile: read }) => read(join(root, "AGENTS.md"), "utf8"))).toBe("project instructions");
   });
 
