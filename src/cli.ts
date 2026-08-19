@@ -8,7 +8,7 @@ import { asHarnessError } from "./errors.js";
 import { assertProjectLockFresh, createProjectLock, writeProjectLock } from "./project/lock.js";
 import { materializePhasePacket } from "./project/materialize.js";
 import { loadAndValidateProjectMap } from "./project/validate.js";
-import { latestRun, readReport, reportJson, reportMarkdown, requestRuntimeControl, resetRuntime, writeReport } from "./runtime/control.js";
+import { latestRun, readReport, reportHumanRequiredJson, reportHumanRequiredMarkdown, reportJson, reportMarkdown, reportSummaryJson, reportSummaryMarkdown, requestRuntimeControl, resetRuntime, writeReport } from "./runtime/control.js";
 import { runDoctor } from "./doctor/index.js";
 import { createAuditBundle, createCompilerBundle } from "./bundles/index.js";
 import { resolveProjectPath } from "./util/paths.js";
@@ -133,12 +133,18 @@ resume.action(async (options) => {
 });
 
 const report = projectOption(program.command("report").description("Render a read-only persisted runtime report"))
-  .option("--run <runId>", "Target a specific run").option("--format <format>", "markdown or json", "markdown").option("--out <path>", "Write report to a file");
+  .option("--run <runId>", "Target a specific run").option("--format <format>", "markdown or json", "markdown")
+  .option("--view <view>", "runtime, summary, or human-required", "runtime").option("--out <path>", "Write report to a file");
 report.action(async (options) => {
   const { root, config } = await loadConfigOnly(options);
   const output = await readReport(await latestRun(root, config, options.run));
   if (options.format !== "json" && options.format !== "markdown") throw new Error("Report format must be markdown or json.");
-  const rendered = options.format === "json" ? reportJson(output) : reportMarkdown(output);
+  if (!["runtime", "summary", "human-required"].includes(options.view)) throw new Error("Report view must be runtime, summary, or human-required.");
+  const rendered = options.view === "summary"
+    ? (options.format === "json" ? reportSummaryJson(output) : reportSummaryMarkdown(output))
+    : options.view === "human-required"
+      ? (options.format === "json" ? reportHumanRequiredJson(output) : reportHumanRequiredMarkdown(output))
+      : (options.format === "json" ? reportJson(output) : reportMarkdown(output));
   if (options.out) await writeReport(rendered, path.resolve(options.out)); else process.stdout.write(rendered);
 });
 

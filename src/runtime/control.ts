@@ -6,6 +6,11 @@ import { runtimeRoot, runDirectory } from "./paths.js";
 import { RuntimeStore } from "./store.js";
 import type { HarnessConfig } from "../config/schema.js";
 import type { RunState } from "./types.js";
+import type { RuntimeEvent } from "./types.js";
+import { FindingSchema, UnverifiedRequiredItemSchema, type Finding, type UnverifiedRequiredItem } from "../completion/audit.js";
+import { buildHumanRequiredReport, buildRunSummary } from "../reports/summary.js";
+import { renderHumanRequiredJson, renderHumanRequiredMarkdown, renderRunSummaryJson, renderRunSummaryMarkdown } from "../reports/render.js";
+import type { HumanRequiredReport, RunSummary } from "../reports/types.js";
 
 export interface RuntimeRun { state: RunState; directory: string }
 
@@ -42,14 +47,43 @@ export async function resetRuntime(projectRoot: string, config: HarnessConfig): 
   return canonicalRuntime;
 }
 
-export interface PersistedReport { state: RunState; eventCount: number; recentEvents: unknown[] }
+export interface PersistedReport {
+  state: RunState;
+  eventCount: number;
+  recentEvents: unknown[];
+  /** All valid events, retained for summaries while the legacy report remains bounded. */
+  events?: readonly RuntimeEvent[];
+  /** Valid audit payloads recovered from all persisted events. */
+  finalFindings?: readonly Finding[];
+  unverifiedRequiredItems?: readonly UnverifiedRequiredItem[];
+}
 
 export async function readReport(run: RuntimeRun): Promise<PersistedReport> {
   let lines: string[] = [];
   try { lines = (await readFile(path.join(run.directory, "events.ndjson"), "utf8")).split(/\r?\n/).filter(Boolean); } catch { /* Events are optional. */ }
   const events = lines.map((line) => { try { return JSON.parse(line) as unknown; } catch { return { malformed: true }; } });
-  return { state: run.state, eventCount: events.length, recentEvents: events.slice(-10) };
+  const typedEvents = events.filter((event): event is RuntimeEvent => isRuntimeEvent(event));
+  const audit = persistedAuditData(typedEvents);
+  return { state: run.state, eventCount: events.length, recentEvents: events.slice(-10), events: typedEvents, finalFindings: audit.findings, unverifiedRequiredItems: audit.unverifiedRequiredItems };
 }
+
+/** Build the structured summary from audit data persisted in runtime events.
+ * Older runs may not contain findings; those are intentionally reported as empty.
+ */
+export function reportSummary(report: PersistedReport): RunSummary {
+  const events = report.events ?? report.recentEvents.filter((event): event is RuntimeEvent => isRuntimeEvent(event));
+  return buildRunSummary({ state: report.state, events, finalFindings: report.finalFindings ?? [], unverifiedRequiredItems: report.unverifiedRequiredItems ?? [] });
+}
+
+export function reportHumanRequired(report: PersistedReport): HumanRequiredReport {
+  const events = report.events ?? report.recentEvents.filter((event): event is RuntimeEvent => isRuntimeEvent(event));
+  return buildHumanRequiredReport({ state: report.state, events, finalFindings: report.finalFindings ?? [], unverifiedRequiredItems: report.unverifiedRequiredItems ?? [] });
+}
+
+export function reportSummaryMarkdown(report: PersistedReport): string { return renderRunSummaryMarkdown(reportSummary(report)); }
+export function reportSummaryJson(report: PersistedReport): string { return renderRunSummaryJson(reportSummary(report)); }
+export function reportHumanRequiredMarkdown(report: PersistedReport): string { return renderHumanRequiredMarkdown(reportHumanRequired(report)); }
+export function reportHumanRequiredJson(report: PersistedReport): string { return renderHumanRequiredJson(reportHumanRequired(report)); }
 
 export function reportMarkdown(report: PersistedReport): string {
   const { state } = report;
@@ -59,7 +93,10 @@ export function reportMarkdown(report: PersistedReport): string {
     `- Stop requested: ${state.stopRequested}`, `- Last error: ${state.latestError ? `${state.latestError.code}: ${state.latestError.message}` : "none"}`, ""].join("\n");
 }
 
-export function reportJson(report: PersistedReport): string { return `${JSON.stringify(report, null, 2)}\n`; }
+export function reportJson(report: PersistedReport): string {
+  // Keep the original report shape stable; use --view summary or human-required for enriched reports.
+  return `${JSON.stringify({ state: report.state, eventCount: report.eventCount, recentEvents: report.recentEvents }, null, 2)}\n`;
+}
 export async function writeReport(output: string, destination: string): Promise<void> { await mkdir(path.dirname(destination), { recursive: true }); await writeFile(destination, output, "utf8"); }
 
 async function readRun(runs: string, runId: string): Promise<RuntimeRun> {
@@ -71,3 +108,21 @@ async function readRun(runs: string, runId: string): Promise<RuntimeRun> {
   return { state, directory };
 }
 function noRun(runId?: string): HarnessError { return new HarnessError("BLOCKED", "resumable", runId ? `Run '${runId}' does not exist.` : "No persisted run exists for this project."); }
+
+function isRuntimeEvent(value: unknown): value is RuntimeEvent {
+  return typeof value === "object" && value !== null && typeof (value as RuntimeEvent).type === "string" && typeof (value as RuntimeEvent).message === "string";
+}
+
+function persistedAuditData(events: readonly RuntimeEvent[]): { findings: Finding[]; unverifiedRequiredItems: UnverifiedRequiredItem[] } {
+  const findings: Finding[] = [];
+  const unverifiedRequiredItems: UnverifiedRequiredItem[] = [];
+  for (const event of events) {
+    const details = event.details;
+    if (details === undefined) continue;
+    const findingValues = Array.isArray(details.findings) ? details.findings : [];
+    const itemValues = Array.isArray(details.unverifiedRequiredItems) ? details.unverifiedRequiredItems : [];
+    for (const value of findingValues) { const parsed = FindingSchema.safeParse(value); if (parsed.success) findings.push(parsed.data); }
+    for (const value of itemValues) { const parsed = UnverifiedRequiredItemSchema.safeParse(value); if (parsed.success) unverifiedRequiredItems.push(parsed.data); }
+  }
+  return { findings, unverifiedRequiredItems };
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildHumanRequiredReport, buildRunSummary, renderHumanRequiredMarkdown, renderRunSummaryMarkdown } from "../../src/reports/index.js";
 import type { RunState, RuntimeEvent } from "../../src/runtime/types.js";
 import type { Finding, UnverifiedRequiredItem } from "../../src/completion/audit.js";
+import { reportHumanRequiredMarkdown, reportJson, reportSummaryMarkdown } from "../../src/runtime/control.js";
 
 const state: RunState = {
   schemaVersion: 1, runId: "run-1", projectRoot: "C:/project", status: "BLOCKED", phaseId: "phase-2",
@@ -40,5 +41,19 @@ describe("reports", () => {
     const report = buildHumanRequiredReport({ state: { ...state, status: "COMPLETE" }, events: [], finalFindings: [] });
     expect(report.items).toHaveLength(0);
     expect(renderHumanRequiredMarkdown(report)).toContain("No human action is currently required.");
+  });
+
+  it("renders persisted audit payloads through the report views", () => {
+    const persisted = {
+      state,
+      eventCount: events.length,
+      recentEvents: events,
+      events: [{ ...events[1], details: { findings: [finding], unverifiedRequiredItems: [unverified] } }],
+      finalFindings: [finding],
+      unverifiedRequiredItems: [unverified],
+    };
+    expect(reportSummaryMarkdown(persisted)).toContain("- Human-required items: 2");
+    expect(reportHumanRequiredMarkdown(persisted)).toContain("F-1: Missing test");
+    expect(JSON.parse(reportJson(persisted))).not.toHaveProperty("finalFindings");
   });
 });
