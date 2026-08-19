@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { access, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { Command } from "commander";
 import { loadHarnessConfig } from "./config/load.js";
@@ -43,8 +44,8 @@ projectOption(project.command("validate").description("Structurally validate the
   if (options.lock) { await writeProjectLock(root, config, await createProjectLock(root, config, map)); console.log("STRUCTURALLY VALID + SOURCE-LOCKED"); }
   else console.log(`STRUCTURALLY VALID: ${map.phases.length} phase(s). This does not prove semantic coverage.`);
 });
-projectOption(project.command("compiler-prompt").description("Print the project compiler contract")).action(async () => console.log(compilerPrompt()));
-projectOption(project.command("audit-prompt").description("Print the independent compilation audit contract")).action(async () => console.log(auditPrompt()));
+projectOption(project.command("compiler-prompt").description("Print the project compiler contract")).action(async () => console.log(await template("OPH_PROJECT_COMPILER_PROMPT.md")));
+projectOption(project.command("audit-prompt").description("Print the independent compilation audit contract")).action(async () => console.log(await template("OPH_PROJECT_COMPILATION_AUDIT_PROMPT.md")));
 
 const phase = program.command("phase").description("Phase inspection commands");
 projectOption(phase.command("preview <phaseId>").description("Materialize a phase packet without calling a model")).action(async (phaseId, options) => {
@@ -100,5 +101,11 @@ acceptedLimitations: []
 `;
 }
 
-function compilerPrompt(): string { return "# OPH PROJECT COMPILER — CONTRACT V1\n\nCreate only a deterministic `oph-project.yaml` from the reviewed source registry. Do not implement code, invent sources, create commands, or weaken verification. Use exact source-backed selectors and return BLOCKED for unresolved authority or phase-coverage issues."; }
-function auditPrompt(): string { return "# OPH PROJECT COMPILATION — INDEPENDENT AUDIT V1\n\nIndependently compare the complete reviewed sources with `oph-project.yaml`. Find missing, duplicate, reordered, unsafe, or invalid mappings. Do not implement code or alter the trusted source registry."; }
+async function template(name: string): Promise<string> {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [path.resolve(here, "../templates", name), path.resolve(here, "../../templates", name)];
+  for (const candidate of candidates) {
+    try { return await readFile(candidate, "utf8"); } catch { /* Try the next packaging location. */ }
+  }
+  throw new Error(`Could not locate template: ${name}`);
+}
