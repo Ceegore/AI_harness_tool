@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import writeFileAtomic from "write-file-atomic";
 import { HarnessError } from "../errors.js";
@@ -16,8 +16,16 @@ export class RuntimeStore {
     const next = { ...state, updatedAt: new Date().toISOString() };
     await writeFileAtomic(path.join(this.directory, "state.json"), `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8" });
   }
+  /** Atomically applies a bounded update to the latest persisted state. */
+  public async updateState(update: (state: RunState) => RunState | Promise<RunState>): Promise<RunState> {
+    const current = await this.readState();
+    const next = await update(current);
+    await this.writeState(next);
+    return this.readState();
+  }
   public async event(event: RuntimeEvent): Promise<void> { await appendFile(path.join(this.directory, "events.ndjson"), `${JSON.stringify(event)}\n`, "utf8"); }
   public async requestControl(control: "pause" | "stop"): Promise<void> { await writeFileAtomic(path.join(this.directory, "control.json"), `${JSON.stringify({ control, requestedAt: new Date().toISOString() })}\n`, { encoding: "utf8" }); }
+  public async clearControl(): Promise<void> { await rm(path.join(this.directory, "control.json"), { force: true }); }
 }
 
 function parseState(value: unknown): RunState {
