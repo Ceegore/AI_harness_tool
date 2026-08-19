@@ -1,6 +1,5 @@
 import path from "node:path";
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { stringify as stringifyYaml } from "yaml";
 import type { HarnessConfig, TrustedSource } from "../config/schema.js";
 import { HarnessError } from "../errors.js";
@@ -102,7 +101,7 @@ async function inspectFile(source: TrustedSource, file: { absolute: string; rela
   return entry;
 }
 
-async function materialize(source: TrustedSource, files: Array<{ absolute: string; relative: string }>, root: string, config: HarnessConfig, projectRoot: string): Promise<InventoryFile[]> {
+async function materialize(source: TrustedSource, files: Array<{ absolute: string; relative: string }>, root: string, config: HarnessConfig): Promise<InventoryFile[]> {
   const inspected = await Promise.all(files.map((file) => inspectFile(source, file, bytesForMiB(config.projectSpec.compilerBundle.maxTextHelperFileMiB))));
   const sourceIsFull = source.compilerExposure === "full";
   if (inspected.some((entry) => entry.contentAvailability === "excluded-sensitive")) fail("BLOCKED", `Sensitive input found in source ${source.id}; bundle generation is blocked.`);
@@ -139,7 +138,7 @@ export async function createBundle(options: BundleOptions): Promise<BundleResult
     const sources: ManifestSource[] = [];
     for (const source of [...config.projectSpec.sources].sort((a, b) => a.id.localeCompare(b.id))) {
       const files = await sourceFiles(projectRoot, source);
-      const inventory = await materialize(source, files, staging, config, projectRoot);
+      const inventory = await materialize(source, files, staging, config);
       sources.push({ id: source.id, originalPath: source.path, type: source.type, role: source.role, compilerExposure: source.compilerExposure, files: inventory });
     }
     const inventory = { schemaVersion: 1, sources };
