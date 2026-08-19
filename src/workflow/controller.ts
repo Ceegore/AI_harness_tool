@@ -13,6 +13,7 @@ export interface PhaseControllerDependencies {
   verify?: typeof runVerification;
   checkpoint: (phaseId: string) => Promise<void>;
   onTransition?: (state: PhaseMachineState, event: string) => Promise<void>;
+  onAttempt?: (attempt: { stageExecutionId: string; attemptId: string; sessionId: string; stage: "IMPLEMENT" | "REPAIR" | "AUDIT" }) => Promise<void>;
 }
 
 export interface PhaseControllerInput { projectRoot: string; config: HarnessConfig; gateway: OpenCodeGateway; packet: PhasePacket; agent: string }
@@ -46,6 +47,7 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
       stageExecutionIds[stage] = execution.stageExecutionId;
       sessionId = execution.sessionId;
       if (!sessionIds.includes(sessionId)) sessionIds.push(sessionId);
+      await dependencies.onAttempt?.({ stageExecutionId: execution.stageExecutionId, attemptId: execution.attemptId, sessionId, stage });
       if (execution.incomplete || execution.result === null) {
         const continuationCount = (continuations[stage] ?? 0) + 1;
         continuations[stage] = continuationCount;
@@ -66,6 +68,7 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
       sessionId = undefined; // Independent audit always uses a fresh session.
       const execution = await execute(input.gateway, { stage: "AUDIT", phaseId: input.packet.phase.id, packet: input.packet, model: input.config.models.audit, agent: input.agent });
       if (!sessionIds.includes(execution.sessionId)) sessionIds.push(execution.sessionId);
+      await dependencies.onAttempt?.({ stageExecutionId: execution.stageExecutionId, attemptId: execution.attemptId, sessionId: execution.sessionId, stage: "AUDIT" });
       if (execution.incomplete || execution.result === null) { await advance({ type: "AUDIT_RESULT", verdict: "BLOCKED", message: "Independent audit ended without a valid completion result." }); continue; }
       if (execution.result.stage !== "AUDIT") throw new Error("Audit stage returned a mismatched completion result.");
       const audit: AuditResult = execution.result;

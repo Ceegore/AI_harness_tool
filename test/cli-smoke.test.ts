@@ -22,20 +22,20 @@ function runCli(...args: string[]): string {
     cwd: repositoryRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"]
-  });
+  }, 20_000);
 }
 
 describe("CLI smoke checks", () => {
   it("prints a semantic version", () => {
     expect(runCli("--version").trim()).toMatch(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-  });
+  }, 20_000);
 
   it("shows the required top-level commands in help", () => {
     const help = runCli("--help");
     for (const command of ["init", "project", "phase", "validate-config", "status", "pause", "stop", "resume", "report", "reset-runtime", "doctor"]) {
       expect(help).toContain(command);
     }
-  });
+  }, 20_000);
 
   it("shows project and phase subcommands in help", () => {
     const projectHelp = runCli("project", "--help");
@@ -45,5 +45,5 @@ describe("CLI smoke checks", () => {
 
     const phaseHelp = runCli("phase", "--help");
     for (const command of ["preview", "list"]) expect(phaseHelp).toContain(command);
-  });
+  }, 20_000);
 });

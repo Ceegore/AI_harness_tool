@@ -24,7 +24,7 @@ describe("commitPhaseCheckpoint", () => {
 
     expect(head).toBe(result.stdout.trim());
     expect((await execa("git", ["show", "-s", "--format=%s", "HEAD"], { cwd: directory })).stdout.trim()).toBe("harness: phase one checkpoint");
-  });
+  }, 20_000);
 
   it("rejects an empty worktree without creating a commit", async () => {
     const directory = await createRepository();

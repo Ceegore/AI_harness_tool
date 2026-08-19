@@ -45,9 +45,16 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
           state = { ...state, phaseId: phase.id, stage: runtimeStage(machine), updatedAt: new Date().toISOString() };
           await store.writeState(state);
           await store.event({ timestamp: new Date().toISOString(), type: event, message: machine.lastMessage ?? event });
+        },
+        onAttempt: async (attempt) => {
+          state = { ...state, stage: attempt.stage, stageExecutionId: attempt.stageExecutionId, activeAttemptId: attempt.attemptId, activeSessionId: attempt.sessionId };
+          await store.writeState(state);
+          await store.event({ timestamp: new Date().toISOString(), type: "STAGE_ATTEMPT", message: `${attempt.stage} attempt started.`, details: { stageExecutionId: attempt.stageExecutionId, attemptId: attempt.attemptId, sessionId: attempt.sessionId } });
         }
       });
-      if (!result.completed) { state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "PHASE_BLOCKED", message: result.state.blockedReason ?? "Phase controller stopped." } }; await store.writeState(state); return state; }
+      if (!result.completed) { state = { ...state, status: "BLOCKED", stage: null, activeAttemptId: null, activeSessionId: null, latestError: { code: "PHASE_BLOCKED", message: result.state.blockedReason ?? "Phase controller stopped." } }; await store.writeState(state); return state; }
+      state = { ...state, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
+      await store.writeState(state);
     }
     state = { ...state, status: config.run.stopAfterPhase === null ? "COMPLETE" : "PARTIAL_COMPLETE", phaseId: null, stage: null };
     await store.writeState(state);
