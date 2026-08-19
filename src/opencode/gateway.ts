@@ -1,0 +1,41 @@
+import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk";
+import { HarnessError } from "../errors.js";
+import { type ModelRef, type OpenCodeGateway, type SessionMessage, type SessionRef, type SessionRuntimeStatus } from "./types.js";
+
+export class SdkOpenCodeGateway implements OpenCodeGateway {
+  private readonly client: OpencodeClient;
+  public constructor(baseUrl: string, private readonly directory: string) { this.client = createOpencodeClient({ baseUrl, directory }); }
+  public async health(): Promise<boolean> { try { await this.projectPath(); return true; } catch { return false; } }
+  public async projectPath(): Promise<string> { const result = await this.client.path.get({ query: { directory: this.directory } }); return requireData(result, "OpenCode path query") as string; }
+  public async listProviders(): Promise<unknown> { return requireData(await this.client.provider.list({}), "OpenCode provider listing"); }
+  public async createSession(title: string): Promise<SessionRef> { return asSession(requireData(await this.client.session.create({ body: { title }, query: { directory: this.directory } }), "OpenCode session creation")); }
+  public async getSession(id: string): Promise<SessionRef | null> {
+    const result = await this.client.session.get({ path: { id }, query: { directory: this.directory } });
+    if (result.error !== undefined) return null;
+    return asSession(result.data);
+  }
+  public async getSessionMessages(id: string): Promise<SessionMessage[]> { return (requireData(await this.client.session.messages({ path: { id }, query: { directory: this.directory } }), "OpenCode messages") as unknown[]).map((raw) => ({ raw })); }
+  public async getSessionRuntimeStatus(id: string): Promise<SessionRuntimeStatus> {
+    const statuses = requireData(await this.client.session.status({ query: { directory: this.directory } }), "OpenCode session status") as Record<string, unknown>;
+    const status = statuses[id];
+    if (status === "busy") return "busy";
+    if (status === "idle") return "idle";
+    if (status === "retry") return "retry";
+    return "unknown";
+  }
+  public async prompt(input: { sessionId: string; model: ModelRef; agent: string; text: string }): Promise<void> {
+    requireData(await this.client.session.prompt({ path: { id: input.sessionId }, query: { directory: this.directory }, body: { agent: input.agent, model: { providerID: input.model.providerId, modelID: input.model.modelId }, parts: [{ type: "text", text: input.text }] } }), "OpenCode prompt");
+  }
+  public async abort(sessionId: string): Promise<void> { requireData(await this.client.session.abort({ path: { id: sessionId }, query: { directory: this.directory } }), "OpenCode abort"); }
+  public async close(): Promise<void> { await this.client.instance.dispose({}); }
+}
+
+function requireData(result: { data: unknown; error: unknown }, action: string): unknown {
+  if (result.error !== undefined || result.data === undefined) throw new HarnessError("BLOCKED", "retryable", `${action} failed.`, result.error);
+  return result.data;
+}
+function asSession(value: unknown): SessionRef {
+  if (typeof value !== "object" || value === null || typeof (value as { id?: unknown }).id !== "string") throw new HarnessError("BLOCKED", "fatal", "OpenCode returned an invalid session payload.");
+  const session = value as { id: string; title?: unknown };
+  return { id: session.id, title: typeof session.title === "string" ? session.title : "Untitled" };
+}
