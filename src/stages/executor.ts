@@ -8,8 +8,8 @@ import { buildResumePrompt, buildStagePrompt, type PromptStage } from "./prompts
 
 export interface StageExecutionRequest { stage: PromptStage; phaseId: string; packet: PhasePacket; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string; onAttemptStarted?: (identity: { stageExecutionId: string; attemptId: string; sessionId: string }) => Promise<void> }
 export interface StageExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: CompletionResult | null; incomplete: boolean }
-export interface FinalAuditExecutionRequest { auditKind: "PHASE_REGRESSION" | "CROSS_PHASE"; phaseId: string | null; prompt: (identity: { stageExecutionId: string; attemptId: string }) => string; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string; onAttemptStarted?: (identity: { stageExecutionId: string; attemptId: string; sessionId: string }) => Promise<void> }
-export interface FinalAuditExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: FinalAuditResult | null; incomplete: boolean }
+export interface FinalAuditExecutionRequest { auditKind: "PHASE_REGRESSION" | "CROSS_PHASE"; phaseId: string | null; prompt: (identity: { stageExecutionId: string; attemptId: string }) => string; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; attemptId?: string; sessionId?: string; onAttemptStarted?: (identity: { stageExecutionId: string; attemptId: string; sessionId: string }) => Promise<void> }
+export interface FinalAuditExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: FinalAuditResult | null; incomplete: boolean; waiting?: boolean }
 
 /** Executes one prompt attempt. A null result is an explicit incomplete state, never success. */
 export async function executeStageAttempt(gateway: OpenCodeGateway, request: StageExecutionRequest): Promise<StageExecutionOutcome> {
@@ -34,11 +34,22 @@ export async function executeStageAttempt(gateway: OpenCodeGateway, request: Sta
 
 export async function executeFinalAuditAttempt(gateway: OpenCodeGateway, request: FinalAuditExecutionRequest): Promise<FinalAuditExecutionOutcome> {
   const stageExecutionId = request.stageExecutionId ?? newId();
-  const attemptId = newId();
+  const attemptId = request.attemptId ?? newId();
   const session = request.sessionId === undefined ? await gateway.createSession(`OPH FINAL AUDIT ${request.auditKind}`) : { id: request.sessionId, title: "existing" };
+  const expected: CompletionIdentity = { stageExecutionId, attemptId, stage: "FINAL_AUDIT", phaseId: request.phaseId, auditKind: request.auditKind };
+  if (request.sessionId !== undefined) {
+    const messages = assistantMessagesFromGateway(await gateway.getSessionMessages(session.id));
+    for (const message of [...messages].reverse()) {
+      try {
+        const result = parseSentinelResult([message], attemptId, expected);
+        return result.stage === "FINAL_AUDIT" ? { stageExecutionId, sessionId: session.id, attemptId, result, incomplete: false } : { stageExecutionId, sessionId: session.id, attemptId, result: null, incomplete: true };
+      } catch { /* The older message is not this exact final-audit attempt. */ }
+    }
+    const status = await gateway.getSessionRuntimeStatus(session.id);
+    if (status === "busy" || status === "retry") return { stageExecutionId, sessionId: session.id, attemptId, result: null, incomplete: true, waiting: true };
+  }
   await request.onAttemptStarted?.({ stageExecutionId, attemptId, sessionId: session.id });
   await gateway.prompt({ sessionId: session.id, model: request.model, agent: request.agent, text: request.prompt({ stageExecutionId, attemptId }) });
-  const expected: CompletionIdentity = { stageExecutionId, attemptId, stage: "FINAL_AUDIT", phaseId: request.phaseId, auditKind: request.auditKind };
   try {
     const result = parseSentinelResult(assistantMessagesFromGateway(await gateway.getSessionMessages(session.id)), attemptId, expected);
     return result.stage === "FINAL_AUDIT" ? { stageExecutionId, sessionId: session.id, attemptId, result, incomplete: false } : { stageExecutionId, sessionId: session.id, attemptId, result: null, incomplete: true };

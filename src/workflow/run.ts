@@ -22,6 +22,7 @@ import { runPhaseController } from "./controller.js";
 import { type PhaseMachineState } from "./types.js";
 import { parseSentinelResult } from "../completion/sentinel-parser.js";
 import { assistantMessagesFromGateway } from "../stages/executor.js";
+import { recordCrossPhaseAudit, recordRegressionAudit } from "../final-audit/progress.js";
 
 export async function runProject(projectRoot: string, config: HarnessConfig, map: ProjectMap): Promise<RunState> {
   await assertProjectLockFresh(projectRoot, config, map);
@@ -308,11 +309,39 @@ async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map:
     }
     const phasePackets = await Promise.all(map.phases.map((phase) => materializePhasePacket(projectRoot, config, map, phase.id)));
     const baseline = await createGitCheckpoint(repository);
-    const initialProgress = await store.readFinalAuditProgress();
+    let initialProgress = await store.readFinalAuditProgress();
+    let resumeAttempt: { stageExecutionId: string; attemptId: string; sessionId: string; auditKind: "PHASE_REGRESSION" | "CROSS_PHASE"; phaseId: string | null } | undefined;
+    if (initialProgress !== null && state.activeSessionId !== null && state.activeAttemptId !== null && state.stageExecutionId !== null) {
+      const phaseId = initialProgress.currentPhaseId;
+      const auditKind: "PHASE_REGRESSION" | "CROSS_PHASE" = phaseId === null ? "CROSS_PHASE" : "PHASE_REGRESSION";
+      const session = await gateway.getSession(state.activeSessionId);
+      if (session !== null) {
+        const expected = { stageExecutionId: state.stageExecutionId, attemptId: state.activeAttemptId, stage: "FINAL_AUDIT" as const, phaseId, auditKind };
+        const messages = assistantMessagesFromGateway(await gateway.getSessionMessages(state.activeSessionId));
+        let reconciled: import("../completion/final-audit.js").FinalAuditResult | undefined;
+        for (const message of [...messages].reverse()) {
+          try { reconciled = parseSentinelResult([message], state.activeAttemptId, expected) as import("../completion/final-audit.js").FinalAuditResult; break; }
+          catch { /* This historical message is not the active final-audit completion. */ }
+        }
+        if (reconciled !== undefined) {
+          const blocking = config.workflow.blockingSeverities ?? ["critical", "high", "medium"];
+          initialProgress = auditKind === "PHASE_REGRESSION" && phaseId !== null
+            ? recordRegressionAudit(initialProgress, phaseId, reconciled, blocking)
+            : recordCrossPhaseAudit(initialProgress, reconciled, blocking);
+          await store.writeFinalAuditProgress(initialProgress);
+          await store.event({ timestamp: new Date().toISOString(), type: "FINAL_AUDIT_RECONCILED", message: "Recovered a valid final-audit completion before dispatch." });
+        } else {
+          const status = await gateway.getSessionRuntimeStatus(state.activeSessionId);
+          if (status === "busy" || status === "retry") return state;
+          resumeAttempt = { stageExecutionId: state.stageExecutionId, attemptId: state.activeAttemptId, sessionId: state.activeSessionId, auditKind, phaseId };
+        }
+      }
+    }
     const progress = await runFinalAudit({
       projectRoot, config, projectMap: map, gateway, phasePackets,
       finalVerificationResults: verification.map(formatVerificationResult),
       ...(initialProgress === null ? {} : { initialProgress }),
+      ...(resumeAttempt === undefined ? {} : { resumeAttempt }),
       onAttemptStarted: async (identity) => {
         state = { ...state, stage: "FINAL_AUDIT", stageExecutionId: identity.stageExecutionId, activeAttemptId: identity.attemptId, activeSessionId: identity.sessionId };
         await store.writeState(state);
@@ -325,6 +354,7 @@ async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map:
         await store.event({ timestamp: new Date().toISOString(), type: "FINAL_AUDIT_RESUME_PROGRESS", message: `Final audit is ${next.status}.`, details: result === undefined ? { progress: next } : { progress: next, findings: result.findings, unverifiedRequiredItems: result.unverifiedRequiredItems, verdict: result.verdict } });
       }
     });
+    if (progress.status === "REGRESSION_SWEEP" || progress.status === "CROSS_PHASE") return state;
     state = progress.status === "COMPLETE"
       ? { ...state, status: "COMPLETE", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null }
       : { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_AUDIT_BLOCKED", message: "Final audit remained blocked after resume." } };
