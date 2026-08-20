@@ -32,4 +32,14 @@ describe("verification runner", () => {
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ status: "DEFERRED", outcome: "FAIL", exitCode: null });
   });
+
+  it("defers only configured unavailable availability-command exits", async () => {
+    const results = await runVerification(process.cwd(), config([
+      { id: "unavailable", name: "unavailable", command: "node -e \"\"", required: true, availability: { type: "command", command: "node -e \"process.exit(42)\"", unavailableExitCodes: [42] } },
+      { id: "broken", name: "broken", command: "node -e \"\"", required: true, availability: { type: "command", command: "node -e \"process.exit(7)\"", unavailableExitCodes: [42] } }
+    ]), ["default"]);
+    expect(results[0]).toMatchObject({ status: "DEFERRED", deferredReason: "UNAVAILABLE" });
+    expect(results[1]).toMatchObject({ status: "FAIL" });
+    expect(results[1]).not.toHaveProperty("deferredReason");
+  });
 });

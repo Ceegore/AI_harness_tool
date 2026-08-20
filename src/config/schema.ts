@@ -15,7 +15,8 @@ const CommandSchema = z.object({
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()).optional(),
   availability: z.discriminatedUnion("type", [
     z.object({ type: z.literal("always") }).strict(),
-    z.object({ type: z.literal("executable"), executable: z.string().min(1) }).strict()
+    z.object({ type: z.literal("executable"), executable: z.string().min(1) }).strict(),
+    z.object({ type: z.literal("command"), command: z.string().min(1), unavailableExitCodes: z.array(z.number().int()).min(1).refine((codes) => !codes.includes(0), "must not include exit code 0") }).strict()
   ]).optional()
 }).strict();
 const AcceptedLimitationSchema = z.object({

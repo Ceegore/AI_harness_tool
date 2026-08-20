@@ -8,7 +8,7 @@ export interface VerificationResult {
   unavailableReason?: string; output: string; durationMs: number;
 }
 
-type ExtendedCommand = { id: string; name: string; command: string; required: boolean; cwd?: string; timeoutMinutes?: number; env?: Record<string, string>; availability?: { type: "always" } | { type: "executable"; executable: string } };
+type ExtendedCommand = { id: string; name: string; command: string; required: boolean; cwd?: string; timeoutMinutes?: number; env?: Record<string, string>; availability?: { type: "always" } | { type: "executable"; executable: string } | { type: "command"; command: string; unavailableExitCodes: number[] } };
 const asExtended = (command: unknown): ExtendedCommand => command as ExtendedCommand;
 const isInside = (root: string, candidate: string): boolean => { const rel = relative(resolve(root), resolve(candidate)); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
 const combinedOutput = (stdout: unknown, stderr: unknown): string => [stdout, stderr].filter((value): value is string => typeof value === "string" && value.length > 0).join("\n").trim();
@@ -22,10 +22,17 @@ async function terminateProcessTree(child: RunningProcess): Promise<void> {
   } catch { /* Best effort cleanup. */ }
 }
 
-async function checkAvailability(command: ExtendedCommand): Promise<string | undefined> {
+type AvailabilityCheck = { deferred: true; reason: string } | { deferred: false; reason: string } | undefined;
+async function checkAvailability(command: ExtendedCommand): Promise<AvailabilityCheck> {
   if (!command.availability || command.availability.type === "always") return undefined;
-  const probe = await execaCommand(`${command.availability.executable} --version`, { shell: true, reject: false, timeout: 5_000 });
-  return probe.exitCode === 0 ? undefined : `Required executable is unavailable: ${command.availability.executable}`;
+  if (command.availability.type === "executable") {
+    const probe = await execaCommand(`${command.availability.executable} --version`, { shell: true, reject: false, timeout: 5_000 });
+    return probe.exitCode === 0 ? undefined : { deferred: true, reason: `Required executable is unavailable: ${command.availability.executable}` };
+  }
+  const probe = await execaCommand(command.availability.command, { shell: true, reject: false, timeout: 5_000 });
+  if (probe.exitCode === 0) return undefined;
+  if (probe.exitCode !== undefined && command.availability.unavailableExitCodes.includes(probe.exitCode)) return { deferred: true, reason: `Availability command reported unavailable (exit ${probe.exitCode}).` };
+  return { deferred: false, reason: `Availability command failed unexpectedly (exit ${probe.exitCode ?? "unknown"}).` };
 }
 
 export async function runVerification(projectRoot: string, config: HarnessConfig, profileIds: string[]): Promise<VerificationResult[]> {
@@ -38,8 +45,12 @@ export async function runVerification(projectRoot: string, config: HarnessConfig
     seen.add(command.id);
     const started = Date.now();
     const base = { id: command.id, name: command.name, command: command.command, required: command.required };
-    const unavailable = await checkAvailability(command);
-    if (unavailable) { results.push({ ...base, status: "DEFERRED", outcome: "FAIL", timedOut: false, deferredReason: "UNAVAILABLE", unavailableReason: unavailable, exitCode: null, output: unavailable, durationMs: Date.now() - started }); continue; }
+    const availability = await checkAvailability(command);
+    if (availability !== undefined) {
+      const status = availability.deferred ? "DEFERRED" : "FAIL";
+      results.push({ ...base, status, outcome: "FAIL", timedOut: false, ...(availability.deferred ? { deferredReason: "UNAVAILABLE" as const } : {}), unavailableReason: availability.reason, exitCode: null, output: availability.reason, durationMs: Date.now() - started });
+      continue;
+    }
     const cwd = command.cwd ? resolve(projectRoot, command.cwd) : projectRoot;
     if (!isInside(projectRoot, cwd)) { const reason = "Verification working directory must remain inside the project root."; results.push({ ...base, status: "FAIL", outcome: "FAIL", timedOut: false, deferredReason: "CONFIG_ERROR", unavailableReason: reason, exitCode: null, output: reason, durationMs: Date.now() - started }); continue; }
     let child: RunningProcess | undefined;
