@@ -11,6 +11,7 @@ import { FindingSchema, UnverifiedRequiredItemSchema, type Finding, type Unverif
 import { buildHumanRequiredReport, buildRunSummary } from "../reports/summary.js";
 import { renderHumanRequiredJson, renderHumanRequiredMarkdown, renderRunSummaryJson, renderRunSummaryMarkdown } from "../reports/render.js";
 import type { HumanRequiredReport, RunSummary } from "../reports/types.js";
+import type { VerificationResult } from "../verification/runner.js";
 
 export interface RuntimeRun { state: RunState; directory: string }
 
@@ -56,6 +57,7 @@ export interface PersistedReport {
   /** Valid audit payloads recovered from all persisted events. */
   finalFindings?: readonly Finding[];
   unverifiedRequiredItems?: readonly UnverifiedRequiredItem[];
+  verificationResults?: readonly VerificationResult[];
 }
 
 export async function readReport(run: RuntimeRun): Promise<PersistedReport> {
@@ -64,7 +66,7 @@ export async function readReport(run: RuntimeRun): Promise<PersistedReport> {
   const events = lines.map((line) => { try { return JSON.parse(line) as unknown; } catch { return { malformed: true }; } });
   const typedEvents = events.filter((event): event is RuntimeEvent => isRuntimeEvent(event));
   const audit = persistedAuditData(typedEvents);
-  return { state: run.state, eventCount: events.length, recentEvents: events.slice(-10), events: typedEvents, finalFindings: audit.findings, unverifiedRequiredItems: audit.unverifiedRequiredItems };
+  return { state: run.state, eventCount: events.length, recentEvents: events.slice(-10), events: typedEvents, finalFindings: audit.findings, unverifiedRequiredItems: audit.unverifiedRequiredItems, verificationResults: persistedVerificationResults(typedEvents) };
 }
 
 /** Build the structured summary from audit data persisted in runtime events.
@@ -72,7 +74,7 @@ export async function readReport(run: RuntimeRun): Promise<PersistedReport> {
  */
 export function reportSummary(report: PersistedReport): RunSummary {
   const events = report.events ?? report.recentEvents.filter((event): event is RuntimeEvent => isRuntimeEvent(event));
-  return buildRunSummary({ state: report.state, events, finalFindings: report.finalFindings ?? [], unverifiedRequiredItems: report.unverifiedRequiredItems ?? [] });
+  return buildRunSummary({ state: report.state, events, finalFindings: report.finalFindings ?? [], unverifiedRequiredItems: report.unverifiedRequiredItems ?? [], verificationResults: report.verificationResults ?? [] });
 }
 
 export function reportHumanRequired(report: PersistedReport): HumanRequiredReport {
@@ -125,4 +127,22 @@ function persistedAuditData(events: readonly RuntimeEvent[]): { findings: Findin
     for (const value of itemValues) { const parsed = UnverifiedRequiredItemSchema.safeParse(value); if (parsed.success) unverifiedRequiredItems.push(parsed.data); }
   }
   return { findings, unverifiedRequiredItems };
+}
+
+function persistedVerificationResults(events: readonly RuntimeEvent[]): VerificationResult[] {
+  for (const event of [...events].reverse()) {
+    if (!event.type.endsWith("FINAL_VERIFICATION") || !Array.isArray(event.details?.results)) continue;
+    const results = event.details.results.filter(isVerificationResult);
+    if (results.length > 0) return results;
+  }
+  return [];
+}
+
+function isVerificationResult(value: unknown): value is VerificationResult {
+  if (typeof value !== "object" || value === null) return false;
+  const result = value as Partial<VerificationResult>;
+  return typeof result.id === "string" && typeof result.name === "string" && typeof result.command === "string"
+    && typeof result.required === "boolean" && (result.status === "PASS" || result.status === "FAIL" || result.status === "DEFERRED")
+    && (result.outcome === "PASS" || result.outcome === "FAIL") && typeof result.timedOut === "boolean"
+    && typeof result.output === "string" && typeof result.durationMs === "number";
 }

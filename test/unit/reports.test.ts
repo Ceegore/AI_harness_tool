@@ -3,6 +3,7 @@ import { buildHumanRequiredReport, buildRunSummary, renderHumanRequiredMarkdown,
 import type { RunState, RuntimeEvent } from "../../src/runtime/types.js";
 import type { Finding, UnverifiedRequiredItem } from "../../src/completion/audit.js";
 import { reportHumanRequiredMarkdown, reportJson, reportSummaryMarkdown } from "../../src/runtime/control.js";
+import type { VerificationResult } from "../../src/verification/runner.js";
 
 const state: RunState = {
   schemaVersion: 1, runId: "run-1", projectRoot: "C:/project", status: "BLOCKED", phaseId: "phase-2",
@@ -16,6 +17,7 @@ const events: RuntimeEvent[] = [
 ];
 const finding: Finding = { id: "F-1", severity: "high", title: "Missing test", requirement: "Tests", evidence: ["test output"], observed: "No test", expected: "Test exists", remediationOutcome: "Not repaired" };
 const unverified: UnverifiedRequiredItem = { item: "Human acceptance", blocking: true, reason: "No reviewer approval" };
+const deferredVerification: VerificationResult = { id: "sdk", name: "SDK", command: "sdk test", required: true, exitCode: null, status: "DEFERRED", outcome: "FAIL", timedOut: false, deferredReason: "UNAVAILABLE", deferredByLimitationId: "lim-sdk", unavailableReason: "SDK unavailable", output: "SDK unavailable", durationMs: 1 };
 
 describe("reports", () => {
   it("summarizes state, events, and final findings deterministically", () => {
@@ -55,5 +57,12 @@ describe("reports", () => {
     expect(reportSummaryMarkdown(persisted)).toContain("- Human-required items: 2");
     expect(reportHumanRequiredMarkdown(persisted)).toContain("F-1: Missing test");
     expect(JSON.parse(reportJson(persisted))).not.toHaveProperty("finalFindings");
+  });
+
+  it("qualifies completed runs with accepted verification limitations", () => {
+    const summary = buildRunSummary({ state: { ...state, status: "COMPLETE" }, events, finalFindings: [], verificationResults: [deferredVerification] });
+    expect(summary.completionQualifier).toBe("COMPLETE WITH ACCEPTED LIMITATIONS");
+    expect(renderRunSummaryMarkdown(summary)).toContain("COMPLETE WITH ACCEPTED LIMITATIONS");
+    expect(renderRunSummaryMarkdown(summary)).toContain("accepted limitation: lim-sdk");
   });
 });

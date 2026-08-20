@@ -4,9 +4,11 @@ export function renderRunSummaryMarkdown(summary: RunSummary): string {
   const counts = Object.entries(summary.findingCounts).map(([severity, count]) => `- ${severity}: ${count}`);
   const events = Object.entries(summary.eventTypeCounts).map(([type, count]) => `- ${type}: ${count}`);
   return ["# Run summary", "", `- Run: ${summary.runId}`, `- Project: ${summary.projectRoot}`,
-    `- Status: ${summary.status}`, `- Phase: ${summary.phaseId ?? "none"}`, `- Stage: ${summary.stage ?? "none"}`,
+    `- Status: ${summary.status}`, `- Completion: ${summary.completionQualifier ?? "not complete"}`, `- Phase: ${summary.phaseId ?? "none"}`, `- Stage: ${summary.stage ?? "none"}`,
     `- Created: ${summary.startedAt}`, `- Updated: ${summary.updatedAt}`, `- Events: ${summary.eventCount}`,
     `- Human-required items: ${summary.humanRequiredCount}`, "", "## Findings", "", ...counts,
+    "", "## Verification", "", ...(summary.verificationResults.length === 0 ? ["- none"] : summary.verificationResults.map((result) => `- ${result.id}: ${result.status}${result.deferredByLimitationId === undefined ? "" : ` (accepted limitation: ${result.deferredByLimitationId})`}`)),
+    ...(summary.acceptedLimitationIds.length === 0 ? [] : ["", `- Accepted limitations: ${summary.acceptedLimitationIds.join(", ")}`]),
     "", "## Event types", "", ...(events.length > 0 ? events : ["- none"]), "",
     `- Latest error: ${summary.latestError ? `${summary.latestError.code}: ${summary.latestError.message}` : "none"}`, ""].join("\n");
 }

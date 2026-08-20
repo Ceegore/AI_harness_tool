@@ -1,11 +1,13 @@
 import type { Finding, UnverifiedRequiredItem } from "../completion/audit.js";
 import type { RunState, RuntimeEvent } from "../runtime/types.js";
+import type { VerificationResult } from "../verification/runner.js";
 
 export interface ReportInput {
   readonly state: RunState;
   readonly events: readonly RuntimeEvent[];
   readonly finalFindings: readonly Finding[];
   readonly unverifiedRequiredItems?: readonly UnverifiedRequiredItem[];
+  readonly verificationResults?: readonly VerificationResult[];
 }
 
 export interface RunSummary {
@@ -23,6 +25,9 @@ export interface RunSummary {
   readonly humanRequiredCount: number;
   readonly latestError: RunState["latestError"];
   readonly lastEvent: RuntimeEvent | null;
+  readonly verificationResults: readonly VerificationResult[];
+  readonly acceptedLimitationIds: readonly string[];
+  readonly completionQualifier: "COMPLETE" | "COMPLETE WITH ACCEPTED LIMITATIONS" | null;
 }
 
 export interface HumanRequiredReport {
