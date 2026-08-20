@@ -20,6 +20,8 @@ import { type RunState } from "../runtime/types.js";
 import { newId } from "../util/hash.js";
 import { runPhaseController } from "./controller.js";
 import { type PhaseMachineState } from "./types.js";
+import { parseSentinelResult } from "../completion/sentinel-parser.js";
+import { assistantMessagesFromGateway } from "../stages/executor.js";
 
 export async function runProject(projectRoot: string, config: HarnessConfig, map: ProjectMap): Promise<RunState> {
   await assertProjectLockFresh(projectRoot, config, map);
@@ -160,11 +162,21 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
     gateway = new SdkOpenCodeGateway(server.url, projectRoot);
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
     selectCompletionTransport(config.completionProtocol, await gateway.completionCapabilities());
+    let reconciledResult: import("../completion/completion-protocol.js").CompletionResult | undefined;
     if (state.activeSessionId !== null) {
       const session = await gateway.getSession(state.activeSessionId);
       if (session !== null) {
         const status = await gateway.getSessionRuntimeStatus(state.activeSessionId);
-        if (status === "busy" || status === "retry") return state;
+        const activeStage = state.stage;
+        if (state.activeAttemptId !== null && state.stageExecutionId !== null && (activeStage === "IMPLEMENT" || activeStage === "REPAIR" || activeStage === "AUDIT")) {
+          const expected = { stageExecutionId: state.stageExecutionId, attemptId: state.activeAttemptId, stage: activeStage, phaseId: state.phaseId } as const;
+          const messages = assistantMessagesFromGateway(await gateway.getSessionMessages(state.activeSessionId));
+          for (const message of [...messages].reverse()) {
+            try { reconciledResult = parseSentinelResult([message], state.activeAttemptId, expected); break; }
+            catch { /* This historical assistant message is not the persisted completion. */ }
+          }
+        }
+        if (reconciledResult === undefined && (status === "busy" || status === "retry")) return state;
       }
     }
     const packet = await materializePhasePacket(projectRoot, config, map, phase.id);
@@ -184,7 +196,7 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
         state = { ...state, stage: attempt.stage, stageExecutionId: attempt.stageExecutionId, activeAttemptId: attempt.attemptId, activeSessionId: attempt.sessionId };
         await store.writeState(state);
       }
-    }, { initialState, ...(state.activeSessionId === null ? {} : { sessionId: state.activeSessionId }), ...(state.stageExecutionId === null ? {} : { stageExecutionId: state.stageExecutionId }) });
+    }, { initialState, ...(state.activeSessionId === null ? {} : { sessionId: state.activeSessionId }), ...(state.stageExecutionId === null ? {} : { stageExecutionId: state.stageExecutionId }), ...(reconciledResult === undefined ? {} : { reconciledResult }) });
     if (!result.completed) {
       state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "RESUME_BLOCKED", message: result.state.blockedReason ?? "Resumed phase did not complete." } };
       await store.writeState(state);

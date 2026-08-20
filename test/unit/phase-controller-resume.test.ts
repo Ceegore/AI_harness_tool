@@ -100,4 +100,14 @@ describe("phase controller resume behavior", () => {
     expect(attempts.map((attempt) => attempt.stage)).toEqual(["IMPLEMENT", "AUDIT"]);
     expect(attempts[1]?.sessionId).toBeUndefined();
   });
+
+  it("reconciles a persisted completion before issuing another prompt", async () => {
+    const attempts: Attempt[] = [];
+    const result = await runPhaseController({ projectRoot: "/project", config, gateway: new UnusedGateway(), packet, agent: "build" }, dependencies(attempts, [
+      { result: auditResult("audit-exec-2", "audit-attempt-2"), incomplete: false }
+    ]), { initialState: createPhaseState("phase-1"), sessionId: "implementation-session", stageExecutionId: "implement-exec-1", reconciledResult: implementResult("implement-exec-1", "implement-attempt-1") });
+
+    expect(result.completed).toBe(true);
+    expect(attempts.map((attempt) => attempt.stage)).toEqual(["AUDIT"]);
+  });
 });

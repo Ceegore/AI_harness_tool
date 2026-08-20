@@ -20,7 +20,7 @@ export interface PhaseControllerInput { projectRoot: string; config: HarnessConf
 export interface PhaseControllerResult { state: PhaseMachineState; completed: boolean; sessionIds: string[] }
 
 /** Runs one complete phase. All transitions are persisted by the caller through onTransition. */
-export interface ResumablePhaseControllerInput { initialState?: PhaseMachineState; sessionId?: string; stageExecutionId?: string }
+export interface ResumablePhaseControllerInput { initialState?: PhaseMachineState; sessionId?: string; stageExecutionId?: string; reconciledResult?: CompletionResult }
 
 export async function runPhaseController(input: PhaseControllerInput, dependencies: PhaseControllerDependencies, resume: ResumablePhaseControllerInput = {}): Promise<PhaseControllerResult> {
   const execute = dependencies.executeStage ?? executeStageAttempt;
@@ -41,6 +41,16 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
     await dependencies.onTransition?.(state, transition.event);
   };
   await dependencies.onTransition?.(state, "PHASE_STARTED");
+  if (resume.reconciledResult !== undefined) {
+    if (state.stage === "AUDIT") {
+      if (resume.reconciledResult.stage !== "AUDIT") throw new Error("Reconciled completion does not match the persisted audit stage.");
+      const audit: AuditResult = resume.reconciledResult;
+      await advance({ type: "AUDIT_RESULT", verdict: audit.verdict, findings: audit.findings.map((finding) => finding.severity.toUpperCase() as "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"), message: audit.summary });
+    } else if (state.stage === "IMPLEMENT" || state.stage === "REPAIR") {
+      if (resume.reconciledResult.stage !== state.stage) throw new Error("Reconciled completion does not match the persisted stage.");
+      await advance(resultTransition(resume.reconciledResult));
+    } else throw new Error("Only active model stages can be reconciled.");
+  }
   while (state.stage !== "BLOCKED" && state.stage !== "CHECKPOINT") {
     if (state.stage === "IMPLEMENT" || state.stage === "REPAIR") {
       const stage = state.stage;
