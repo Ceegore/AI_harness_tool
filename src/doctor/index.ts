@@ -8,6 +8,7 @@ import { loadAndValidateProjectMap } from "../project/validate.js";
 import { discoverRepository } from "../git/git.js";
 import { isPathWithin } from "../util/paths.js";
 import { scanGlobalOpenCodeInstructionIsolation, scanProjectOpenCodeIsolation } from "../opencode/isolation.js";
+import { assertSupportedOpenCodeCli, probeOpenCodeCli } from "../opencode/cli.js";
 
 export interface DoctorCheck {
   name: string;
@@ -25,6 +26,7 @@ export async function runDoctor(projectRoot: string): Promise<DoctorReport> {
   const root = path.resolve(projectRoot);
   const checks: DoctorCheck[] = [];
   checks.push(checkNodeVersion());
+  checks.push(await checkOpenCodeCompatibility());
   checks.push(await checkGitRepository(root));
   checks.push(await checkOpenCodeIsolation(root));
   checks.push(await checkGlobalOpenCodeInstructionIsolation());
@@ -73,6 +75,15 @@ export async function runDoctor(projectRoot: string): Promise<DoctorReport> {
   }
 
   return { checks, passed: checks.every((check) => check.passed) };
+}
+
+/** Verifies the pinned V1 CLI contract, including the required `--pure` mode. */
+export async function checkOpenCodeCompatibility(probe = probeOpenCodeCli): Promise<DoctorCheck> {
+  try {
+    const result = await probe();
+    assertSupportedOpenCodeCli(result);
+    return pass("OpenCode compatibility", `OpenCode ${result.version} supports managed V1 --pure mode`);
+  } catch (error) { return fail("OpenCode compatibility", message(error)); }
 }
 
 /** Read-only fail-closed check for global OpenCode rules. */
