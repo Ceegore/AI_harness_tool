@@ -4,7 +4,7 @@ import { type HarnessConfig } from "../config/schema.js";
 
 export interface VerificationResult {
   id: string; name: string; command: string; required: boolean; exitCode: number | null;
-  status: "PASS" | "FAIL" | "DEFERRED"; outcome: "PASS" | "FAIL"; timedOut: boolean;
+  status: "PASS" | "FAIL" | "DEFERRED"; outcome: "PASS" | "FAIL"; timedOut: boolean; deferredReason?: "UNAVAILABLE" | "CONFIG_ERROR";
   unavailableReason?: string; output: string; durationMs: number;
 }
 
@@ -39,9 +39,9 @@ export async function runVerification(projectRoot: string, config: HarnessConfig
     const started = Date.now();
     const base = { id: command.id, name: command.name, command: command.command, required: command.required };
     const unavailable = await checkAvailability(command);
-    if (unavailable) { results.push({ ...base, status: "DEFERRED", outcome: "FAIL", timedOut: false, unavailableReason: unavailable, exitCode: null, output: unavailable, durationMs: Date.now() - started }); continue; }
+    if (unavailable) { results.push({ ...base, status: "DEFERRED", outcome: "FAIL", timedOut: false, deferredReason: "UNAVAILABLE", unavailableReason: unavailable, exitCode: null, output: unavailable, durationMs: Date.now() - started }); continue; }
     const cwd = command.cwd ? resolve(projectRoot, command.cwd) : projectRoot;
-    if (!isInside(projectRoot, cwd)) { const reason = "Verification working directory must remain inside the project root."; results.push({ ...base, status: "DEFERRED", outcome: "FAIL", timedOut: false, unavailableReason: reason, exitCode: null, output: reason, durationMs: Date.now() - started }); continue; }
+    if (!isInside(projectRoot, cwd)) { const reason = "Verification working directory must remain inside the project root."; results.push({ ...base, status: "FAIL", outcome: "FAIL", timedOut: false, deferredReason: "CONFIG_ERROR", unavailableReason: reason, exitCode: null, output: reason, durationMs: Date.now() - started }); continue; }
     let child: RunningProcess | undefined;
     try {
       const options = { shell: true as const, cwd, extendEnv: true as const, timeout: (command.timeoutMinutes ?? config.timeouts.verificationCommandMinutes) * 60_000, reject: false as const, buffer: true as const, ...(command.env ? { env: command.env } : {}) };

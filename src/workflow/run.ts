@@ -89,7 +89,7 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     const finalVerification = await runVerification(projectRoot, config, config.verification.finalProfiles);
     const verificationEvidence = finalVerification.map(formatVerificationResult);
     await store.event({ timestamp: new Date().toISOString(), type: "FINAL_VERIFICATION", message: "Final verification completed.", details: { results: finalVerification } });
-    if (finalVerification.some((result) => result.required && result.status !== "PASS")) {
+    if (hasUnacceptedRequiredVerificationFailure(config, finalVerification)) {
       state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass." } };
       await store.writeState(state);
       return state;
@@ -262,7 +262,7 @@ async function completeFinalRun(projectRoot: string, config: HarnessConfig, map:
   await store.writeState(state);
   const verification = await runVerification(projectRoot, config, config.verification.finalProfiles);
   await store.event({ timestamp: new Date().toISOString(), type: `${eventPrefix}FINAL_VERIFICATION`, message: "Final verification completed.", details: { results: verification } });
-  if (verification.some((result) => result.required && result.status !== "PASS")) {
+  if (hasUnacceptedRequiredVerificationFailure(config, verification)) {
     state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass." } };
     await store.writeState(state);
     return state;
@@ -302,7 +302,7 @@ async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map:
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
     selectCompletionTransport(config.completionProtocol, await gateway.completionCapabilities());
     const verification = await runVerification(projectRoot, config, config.verification.finalProfiles);
-    if (verification.some((result) => result.required && result.status !== "PASS")) {
+    if (hasUnacceptedRequiredVerificationFailure(config, verification)) {
       state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass during audit resume." } };
       await store.writeState(state);
       return state;
@@ -390,6 +390,9 @@ function runtimeStage(state: PhaseMachineState): RunState["stage"] {
 function formatVerificationResult(result: VerificationResult): string {
   const duration = `${Math.round(result.durationMs / 1000)}s`;
   return `${result.id}: ${result.status} (${duration})${result.timedOut ? "; timed out" : ""}${result.output ? ` — ${result.output.slice(0, 500)}` : ""}`;
+}
+function hasUnacceptedRequiredVerificationFailure(config: HarnessConfig, results: readonly VerificationResult[]): boolean {
+  return results.some((result) => result.required && result.status !== "PASS" && !(result.status === "DEFERRED" && result.deferredReason === "UNAVAILABLE" && config.acceptedLimitations.some((limitation) => limitation.effect === "defer_if_unavailable" && limitation.scope === "all" && limitation.verificationCommands.includes(result.id))));
 }
 
 class RunStoppedError extends Error {}

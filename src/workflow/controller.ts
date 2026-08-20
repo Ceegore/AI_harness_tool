@@ -80,7 +80,7 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
     }
     if (state.stage === "VERIFY") {
       const results = await verify(input.projectRoot, input.config, input.packet.verificationProfiles);
-      const failed = results.filter((result) => result.required && result.outcome === "FAIL");
+      const failed = results.filter((result) => result.required && result.outcome === "FAIL" && !isAcceptedDeferred(input.config, result, input.packet.phase.id));
       await advance({ type: "VERIFY_RESULT", verdict: failed.length === 0 ? "PASS" : "FAIL", message: verificationSummary(results) });
       continue;
     }
@@ -115,4 +115,5 @@ function resultTransition(result: CompletionResult) {
   if (result.stage === "REPAIR") return { type: "REPAIR_RESULT" as const, verdict: result.verdict, message: result.summary };
   throw new Error(`Unexpected stage completion: ${result.stage}`);
 }
-function verificationSummary(results: VerificationResult[]): string { return results.map((result) => `${result.id}: ${result.outcome}`).join(", "); }
+function isAcceptedDeferred(config: HarnessConfig, result: VerificationResult, phaseId: string): boolean { return result.status === "DEFERRED" && result.deferredReason === "UNAVAILABLE" && config.acceptedLimitations.some((limitation) => limitation.effect === "defer_if_unavailable" && limitation.verificationCommands.includes(result.id) && (limitation.scope === "all" || limitation.scope.includes(phaseId))); }
+function verificationSummary(results: VerificationResult[]): string { return results.map((result) => `${result.id}: ${result.status}`).join(", "); }

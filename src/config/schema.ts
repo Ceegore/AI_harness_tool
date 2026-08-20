@@ -9,7 +9,21 @@ const CommandSchema = z.object({
   id: IdSchema,
   name: z.string().min(1),
   command: z.string().min(1),
-  required: z.boolean()
+  required: z.boolean(),
+  cwd: RelativePathSchema.optional(),
+  timeoutMinutes: z.number().positive().optional(),
+  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()).optional(),
+  availability: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("always") }).strict(),
+    z.object({ type: z.literal("executable"), executable: z.string().min(1) }).strict()
+  ]).optional()
+}).strict();
+const AcceptedLimitationSchema = z.object({
+  id: IdSchema,
+  scope: z.union([z.literal("all"), z.array(IdSchema).min(1)]),
+  description: z.string().min(1),
+  verificationCommands: z.array(IdSchema).min(1),
+  effect: z.literal("defer_if_unavailable")
 }).strict();
 const SourceSchema = z.object({
   id: IdSchema,
@@ -68,7 +82,7 @@ export const HarnessConfigSchema = z.object({
   permissions: z.object({ profile: z.enum(["standard"]).default("standard") }).strict(),
   opencodeIsolation: z.object({ extensionPolicy: z.literal("builtins_only") }).strict(),
   run: z.object({ startPhase: z.string().nullable().default(null), stopAfterPhase: z.string().nullable().default(null), allowPartialRun: z.boolean().default(false) }).strict(),
-  acceptedLimitations: z.array(z.string()).default([])
+  acceptedLimitations: z.array(AcceptedLimitationSchema).default([])
 }).strict().superRefine((config, context) => {
   const sourceIds = new Set<string>();
   for (const source of config.projectSpec.sources) {
@@ -81,6 +95,13 @@ export const HarnessConfigSchema = z.object({
   }
   const defaults = config.verification.defaultProfiles.flatMap((id) => config.verification.profiles[id] ?? []);
   if (!defaults.some((command) => command.required)) context.addIssue({ code: "custom", message: "At least one default verification command must be required." });
+  const commands = new Set(Object.values(config.verification.profiles).flat().map((command) => command.id));
+  const limitationIds = new Set<string>();
+  for (const limitation of config.acceptedLimitations) {
+    if (limitationIds.has(limitation.id)) context.addIssue({ code: "custom", message: `Duplicate accepted limitation ID: ${limitation.id}` });
+    limitationIds.add(limitation.id);
+    for (const commandId of limitation.verificationCommands) if (!commands.has(commandId)) context.addIssue({ code: "custom", message: `Accepted limitation references unknown command ID: ${commandId}` });
+  }
 });
 
 export type HarnessConfig = z.output<typeof HarnessConfigSchema>;
