@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { verifyManagedOpenCodeBaseline } from "../../src/opencode/verify.js";
+import { OPENCODE_V1_18_18_BUILTIN_TOOL_IDS, verifyManagedOpenCodeBaseline } from "../../src/opencode/verify.js";
 import { type OpenCodeGateway } from "../../src/opencode/types.js";
 
 function gateway(config: Record<string, unknown>): OpenCodeGateway {
   return {
     health: async () => true, projectPath: async () => "/project", listProviders: async () => [],
-    effectiveState: async () => ({ config, mcp: {}, lsp: [], formatter: [], toolIds: ["read", "bash"] }),
+    effectiveState: async () => ({ config, mcp: {}, lsp: [], formatter: [], toolIds: [...OPENCODE_V1_18_18_BUILTIN_TOOL_IDS] }),
     completionCapabilities: async () => ({ structuredOutput: false }),
     createSession: async () => ({ id: "session", title: "session" }), getSession: async () => null,
     getSessionMessages: async () => [], getSessionRuntimeStatus: async () => "idle",
@@ -33,5 +33,11 @@ describe("managed OpenCode verification", () => {
   it("blocks when the audit agent can edit", async () => {
     const config = { ...safeConfig, agent: { ...safeConfig.agent, audit: { permission: { ...safeConfig.agent.audit.permission, edit: "allow" } } } };
     await expect(verifyManagedOpenCodeBaseline(gateway(config), "/project")).rejects.toThrow(/audit.*edit.*deny/);
+  });
+
+  it("blocks an unexpected post-server tool ID", async () => {
+    const unsafeGateway = gateway(safeConfig);
+    unsafeGateway.effectiveState = async () => ({ config: safeConfig, mcp: {}, lsp: [], formatter: [], toolIds: [...OPENCODE_V1_18_18_BUILTIN_TOOL_IDS, "custom-tool"] });
+    await expect(verifyManagedOpenCodeBaseline(unsafeGateway, "/project")).rejects.toThrow(/EXTENSION_INVENTORY_UNVERIFIED/);
   });
 });

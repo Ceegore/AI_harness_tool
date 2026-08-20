@@ -2,6 +2,9 @@ import path from "node:path";
 import { HarnessError } from "../errors.js";
 import { type OpenCodeGateway } from "./types.js";
 
+/** Verified from `opencode@1.18.18` on the pinned V1 tool-inventory endpoint. */
+export const OPENCODE_V1_18_18_BUILTIN_TOOL_IDS = ["invalid", "question", "bash", "read", "glob", "grep", "edit", "write", "task", "webfetch", "todowrite", "websearch", "skill", "apply_patch"] as const;
+
 /** Verifies only values that the pinned SDK can retrieve from the effective server state. */
 export async function verifyManagedOpenCodeBaseline(gateway: OpenCodeGateway, expectedProjectRoot: string): Promise<void> {
   const [serverPath, effective] = await Promise.all([gateway.projectPath(), gateway.effectiveState()]);
@@ -22,7 +25,7 @@ export async function verifyManagedOpenCodeBaseline(gateway: OpenCodeGateway, ex
   if (!Array.isArray(effective.formatter) || effective.formatter.some((item) => record(item, "formatter status").enabled === true)) fail("OpenCode formatters must be disabled for an unattended run.");
   const mcp = record(effective.mcp, "MCP status");
   if (Object.values(mcp).some((entry) => record(entry, "MCP status entry").status !== "disabled")) fail("No OpenCode MCP server may be enabled for an unattended run.");
-  if (!Array.isArray(effective.toolIds) || effective.toolIds.some((tool) => typeof tool !== "string")) fail("OpenCode tool inventory could not be verified.");
+  assertPinnedToolInventory(effective.toolIds);
 }
 
 function record(value: unknown, label: string): Record<string, unknown> {
@@ -41,5 +44,13 @@ function assertAgentBashCatchAllDenied(config: Record<string, unknown>, agentId:
   const permissions = record(agent.permission, `agent '${agentId}' permissions`);
   const bash = record(permissions.bash, `agent '${agentId}' bash permissions`);
   if (bash["*"] !== "deny") fail(`Agent '${agentId}' bash catch-all must be deny.`);
+}
+function assertPinnedToolInventory(value: unknown): void {
+  if (!Array.isArray(value) || value.some((tool) => typeof tool !== "string")) fail("OpenCode tool inventory could not be verified.");
+  const actual = new Set(value);
+  const expected = new Set<string>(OPENCODE_V1_18_18_BUILTIN_TOOL_IDS);
+  if (actual.size !== value.length || actual.size !== expected.size || [...actual].some((tool) => !expected.has(tool))) {
+    fail("OPENCODE_EXTENSION_INVENTORY_UNVERIFIED: tool inventory differs from the pinned built-in baseline.");
+  }
 }
 function fail(message: string): never { throw new HarnessError("BLOCKED", "fatal", `OPENCODE_EFFECTIVE_CONFIG_UNVERIFIED: ${message}`); }
