@@ -108,7 +108,7 @@ for (const control of ["pause", "stop"] as const) {
   });
 }
 
-const resume = projectOption(program.command("resume").description("Resume one paused persisted run"))
+const resume = projectOption(program.command("resume").description("Resume one paused or interrupted persisted run"))
   .option("--run <runId>", "Target a specific run")
   .option("--list", "List resumable runs without changing runtime state");
 resume.action(async (options) => {
@@ -122,12 +122,12 @@ resume.action(async (options) => {
 
   const selected = options.run
     ? await latestRun(root, config, options.run)
-    : selectPausedRun(runs);
-  if (selected.state.status !== "PAUSED") {
-    throw new Error(`Cannot resume run '${selected.state.runId}': it is ${selected.state.status.toLowerCase()}, not paused.`);
+    : selectResumableRun(runs);
+  if (selected.state.status !== "PAUSED" && selected.state.status !== "RUNNING") {
+    throw new Error(`Cannot resume run '${selected.state.runId}': it is ${selected.state.status.toLowerCase()}.`);
   }
   const state = await transitionRuntimeState(selected, "resume");
-  console.log(`Run ${state.runId} resumed (PAUSED -> RUNNING).`);
+  console.log(`Run ${state.runId} is ready for recovery (${selected.state.status} -> ${state.status}).`);
   const completed = await resumeProject(root, config, map, state.runId);
   console.log(`Run ${completed.runId} recovery finished with ${completed.status}.`);
 });
@@ -219,13 +219,11 @@ function statusText(state: import("./runtime/types.js").RunState): string {
     `Last error: ${state.latestError ? `${state.latestError.code}: ${state.latestError.message}` : "none"}`].join("\n");
 }
 
-function selectPausedRun(runs: RuntimeRun[]): RuntimeRun {
-  const paused = runs.filter((run) => run.state.status === "PAUSED");
-  if (paused.length === 1) return paused[0]!;
-  if (paused.length > 1) {
-    throw new Error(`Multiple paused runs found (${paused.map((run) => run.state.runId).join(", ")}); specify --run <runId>.`);
+function selectResumableRun(runs: RuntimeRun[]): RuntimeRun {
+  if (runs.length === 1) return runs[0]!;
+  if (runs.length > 1) {
+    throw new Error(`Multiple resumable runs found (${runs.map((run) => run.state.runId).join(", ")}); specify --run <runId>.`);
   }
-  if (runs.length > 0) throw new Error("No paused run found; resumable runs are currently running.");
   throw new Error("No resumable run found.");
 }
 

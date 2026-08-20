@@ -40,6 +40,16 @@ describe("runtime resume primitives", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
+  it("keeps an interrupted running run recoverable", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oph-resume-"));
+    try {
+      const store = new RuntimeStore(directory);
+      await store.initialize(state());
+      const resumed = await transitionRuntimeState({ state: state(), directory }, "resume");
+      expect(resumed).toMatchObject({ status: "RUNNING", paused: false });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it("persists final-audit progress atomically for a later resume", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "oph-resume-"));
     try {

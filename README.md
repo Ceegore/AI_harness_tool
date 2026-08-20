@@ -33,7 +33,12 @@ The `oph` executable is then available on the PATH. Use `npm run typecheck`, `np
 4. Run `oph project validate --project .`. If it reports a structurally valid map and the source mapping has been reviewed, run `oph project validate --project . --lock`.
 5. Inspect the frozen phase input with `oph phase list --project .` and `oph phase preview PHASE_ID --project .`.
 
-The current CLI deliberately stops at deterministic validation, locking, and packet materialization. Model orchestration, Git checkpointing, managed server lifecycle, and resumable run state belong behind the remaining adapter/runtime layers; do not simulate them by adding commands to the project map.
+6. Run `oph doctor --project .` before unattended work. It checks the project lock, isolation inputs, runtime location, and compatible OpenCode CLI contract.
+7. Run `oph run --project .`. OPH starts a managed loopback OpenCode server, verifies its pinned built-in tool inventory and effective safety policy, executes locked phases, commits checkpoints, runs final verification, and finishes with regression and cross-phase audits.
+8. Use `oph status`, `oph pause`, `oph stop`, and `oph resume` with `--project .` to control an external persisted run. Resume reconciles matching completed attempts before it sends a continuation.
+9. Use `oph report --project . --view summary` or `--view human-required` for read-only persisted reports.
+
+A full run reports `COMPLETE` only after required final verification and every final-audit gate passes. A configured partial range reports `PARTIAL_COMPLETE` and intentionally skips project-wide final gates.
 
 ## Files
 
@@ -43,6 +48,7 @@ The current CLI deliberately stops at deterministic validation, locking, and pac
 - `oph-project.lock.json`: hash lock produced only by OPH.
 - `templates/`: versioned compiler and independent-audit contracts.
 - `src/`: TypeScript implementation.
+- External runtime directory: persisted state, immutable run manifests, recovery metadata, and reports. It is deliberately outside the agent worktree.
 
 ## Reporting problems
 
