@@ -4,3 +4,4 @@ coverage/
 .oph-runtime/
 *.tgz
 release/
+backup/
