@@ -13,7 +13,13 @@ function gateway(config: Record<string, unknown>): OpenCodeGateway {
   };
 }
 
-const safeConfig = { autoupdate: false, formatter: false, lsp: false, share: "disabled", instructions: [], plugin: [] };
+const safeConfig = {
+  autoupdate: false, formatter: false, lsp: false, share: "disabled", instructions: [], plugin: [],
+  agent: {
+    build: { permission: { external_directory: "deny", webfetch: "deny", doom_loop: "deny" } },
+    audit: { permission: { edit: "deny", bash: { "*": "deny" }, webfetch: "deny", external_directory: "deny", doom_loop: "deny" } }
+  }
+};
 
 describe("managed OpenCode verification", () => {
   it("accepts a fully disabled managed configuration", async () => {
@@ -22,5 +28,10 @@ describe("managed OpenCode verification", () => {
 
   it("blocks a server with effective plugins", async () => {
     await expect(verifyManagedOpenCodeBaseline(gateway({ ...safeConfig, plugin: ["untrusted"] }), "/project")).rejects.toThrow(/plugins must be disabled/);
+  });
+
+  it("blocks when the audit agent can edit", async () => {
+    const config = { ...safeConfig, agent: { ...safeConfig.agent, audit: { permission: { ...safeConfig.agent.audit.permission, edit: "allow" } } } };
+    await expect(verifyManagedOpenCodeBaseline(gateway(config), "/project")).rejects.toThrow(/audit.*edit.*deny/);
   });
 });
