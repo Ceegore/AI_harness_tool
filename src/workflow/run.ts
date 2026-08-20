@@ -96,6 +96,10 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     const finalAuditBaseline = await createGitCheckpoint(repository);
     const progress = await runFinalAudit({
       projectRoot, config, projectMap: map, gateway, phasePackets, finalVerificationResults: verificationEvidence,
+      onAttemptStarted: async (identity) => {
+        state = { ...state, stage: "FINAL_AUDIT", stageExecutionId: identity.stageExecutionId, activeAttemptId: identity.attemptId, activeSessionId: identity.sessionId };
+        await store.writeState(state);
+      },
       onProgress: async (next, result) => {
         await waitForRunControl(store);
         await assertProjectLockFresh(projectRoot, config, map);
@@ -253,7 +257,10 @@ async function completeFinalRun(projectRoot: string, config: HarnessConfig, map:
   state = { ...state, stage: "FINAL_AUDIT" };
   await store.writeState(state);
   const baseline = await createGitCheckpoint(repository);
-  const progress = await runFinalAudit({ projectRoot, config, projectMap: map, gateway, phasePackets, finalVerificationResults: verification.map(formatVerificationResult), onProgress: async (next, result) => {
+  const progress = await runFinalAudit({ projectRoot, config, projectMap: map, gateway, phasePackets, finalVerificationResults: verification.map(formatVerificationResult), onAttemptStarted: async (identity) => {
+    state = { ...state, stage: "FINAL_AUDIT", stageExecutionId: identity.stageExecutionId, activeAttemptId: identity.attemptId, activeSessionId: identity.sessionId };
+    await store.writeState(state);
+  }, onProgress: async (next, result) => {
     await waitForRunControl(store);
     await assertProjectLockFresh(projectRoot, config, map);
     await assertGitCheckpoint(repository, baseline);
@@ -294,6 +301,10 @@ async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map:
       projectRoot, config, projectMap: map, gateway, phasePackets,
       finalVerificationResults: verification.map(formatVerificationResult),
       ...(initialProgress === null ? {} : { initialProgress }),
+      onAttemptStarted: async (identity) => {
+        state = { ...state, stage: "FINAL_AUDIT", stageExecutionId: identity.stageExecutionId, activeAttemptId: identity.attemptId, activeSessionId: identity.sessionId };
+        await store.writeState(state);
+      },
       onProgress: async (next, result) => {
         await waitForRunControl(store);
         await assertProjectLockFresh(projectRoot, config, map);

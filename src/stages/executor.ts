@@ -6,9 +6,9 @@ import { type OpenCodeGateway } from "../opencode/types.js";
 import { type PhasePacket } from "../project/materialize.js";
 import { buildResumePrompt, buildStagePrompt, type PromptStage } from "./prompts.js";
 
-export interface StageExecutionRequest { stage: PromptStage; phaseId: string; packet: PhasePacket; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string }
+export interface StageExecutionRequest { stage: PromptStage; phaseId: string; packet: PhasePacket; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string; onAttemptStarted?: (identity: { stageExecutionId: string; attemptId: string; sessionId: string }) => Promise<void> }
 export interface StageExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: CompletionResult | null; incomplete: boolean }
-export interface FinalAuditExecutionRequest { auditKind: "PHASE_REGRESSION" | "CROSS_PHASE"; phaseId: string | null; prompt: (identity: { stageExecutionId: string; attemptId: string }) => string; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string }
+export interface FinalAuditExecutionRequest { auditKind: "PHASE_REGRESSION" | "CROSS_PHASE"; phaseId: string | null; prompt: (identity: { stageExecutionId: string; attemptId: string }) => string; model: { providerId: string; modelId: string }; agent: string; stageExecutionId?: string; sessionId?: string; onAttemptStarted?: (identity: { stageExecutionId: string; attemptId: string; sessionId: string }) => Promise<void> }
 export interface FinalAuditExecutionOutcome { stageExecutionId: string; sessionId: string; attemptId: string; result: FinalAuditResult | null; incomplete: boolean }
 
 /** Executes one prompt attempt. A null result is an explicit incomplete state, never success. */
@@ -19,6 +19,7 @@ export async function executeStageAttempt(gateway: OpenCodeGateway, request: Sta
   const prompt = request.sessionId === undefined
     ? buildStagePrompt({ stage: request.stage, phaseId: request.phaseId, stageExecutionId, attemptId, packet: request.packet })
     : `${buildResumePrompt(request.stage)}\n\nCurrent attempt ID: ${attemptId}\nReturn an exact OPH sentinel result for this new attempt ID.`;
+  await request.onAttemptStarted?.({ stageExecutionId, attemptId, sessionId: session.id });
   await gateway.prompt({ sessionId: session.id, model: request.model, agent: request.agent, text: prompt });
   const expected: CompletionIdentity = { stageExecutionId, attemptId, stage: request.stage, phaseId: request.phaseId };
   const messages = await gateway.getSessionMessages(session.id);
@@ -35,6 +36,7 @@ export async function executeFinalAuditAttempt(gateway: OpenCodeGateway, request
   const stageExecutionId = request.stageExecutionId ?? newId();
   const attemptId = newId();
   const session = request.sessionId === undefined ? await gateway.createSession(`OPH FINAL AUDIT ${request.auditKind}`) : { id: request.sessionId, title: "existing" };
+  await request.onAttemptStarted?.({ stageExecutionId, attemptId, sessionId: session.id });
   await gateway.prompt({ sessionId: session.id, model: request.model, agent: request.agent, text: request.prompt({ stageExecutionId, attemptId }) });
   const expected: CompletionIdentity = { stageExecutionId, attemptId, stage: "FINAL_AUDIT", phaseId: request.phaseId, auditKind: request.auditKind };
   try {

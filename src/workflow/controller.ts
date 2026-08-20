@@ -47,12 +47,17 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
       const execution = await execute(input.gateway, {
         stage, phaseId: input.packet.phase.id, packet: input.packet, model: stage === "IMPLEMENT" ? input.config.models.implement : input.config.models.repair, agent: input.agent,
         ...(stageExecutionIds[stage] === undefined ? {} : { stageExecutionId: stageExecutionIds[stage] }),
-        ...(sessionId === undefined ? {} : { sessionId })
+        ...(sessionId === undefined ? {} : { sessionId }),
+        onAttemptStarted: async (identity) => {
+          stageExecutionIds[stage] = identity.stageExecutionId;
+          sessionId = identity.sessionId;
+          if (!sessionIds.includes(identity.sessionId)) sessionIds.push(identity.sessionId);
+          await dependencies.onAttempt?.({ ...identity, stage });
+        }
       });
       stageExecutionIds[stage] = execution.stageExecutionId;
       sessionId = execution.sessionId;
       if (!sessionIds.includes(sessionId)) sessionIds.push(sessionId);
-      await dependencies.onAttempt?.({ stageExecutionId: execution.stageExecutionId, attemptId: execution.attemptId, sessionId, stage });
       if (execution.incomplete || execution.result === null) {
         const continuationCount = (continuations[stage] ?? 0) + 1;
         continuations[stage] = continuationCount;
@@ -73,12 +78,17 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
       const execution = await execute(input.gateway, {
         stage: "AUDIT", phaseId: input.packet.phase.id, packet: input.packet, model: input.config.models.audit, agent: input.agent,
         ...(resumingAudit && sessionId !== undefined ? { sessionId } : {}),
-        ...(stageExecutionIds.AUDIT === undefined ? {} : { stageExecutionId: stageExecutionIds.AUDIT })
+        ...(stageExecutionIds.AUDIT === undefined ? {} : { stageExecutionId: stageExecutionIds.AUDIT }),
+        onAttemptStarted: async (identity) => {
+          stageExecutionIds.AUDIT = identity.stageExecutionId;
+          sessionId = identity.sessionId;
+          if (!sessionIds.includes(identity.sessionId)) sessionIds.push(identity.sessionId);
+          await dependencies.onAttempt?.({ ...identity, stage: "AUDIT" });
+        }
       });
       stageExecutionIds.AUDIT = execution.stageExecutionId;
       sessionId = execution.sessionId;
       if (!sessionIds.includes(execution.sessionId)) sessionIds.push(execution.sessionId);
-      await dependencies.onAttempt?.({ stageExecutionId: execution.stageExecutionId, attemptId: execution.attemptId, sessionId: execution.sessionId, stage: "AUDIT" });
       if (execution.incomplete || execution.result === null) { await advance({ type: "AUDIT_RESULT", verdict: "BLOCKED", message: "Independent audit ended without a valid completion result." }); continue; }
       if (execution.result.stage !== "AUDIT") throw new Error("Audit stage returned a mismatched completion result.");
       const audit: AuditResult = execution.result;

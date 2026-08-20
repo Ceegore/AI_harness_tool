@@ -91,6 +91,13 @@ describe("stage executor", () => {
     expect(outcome.result).toMatchObject({ verdict: "DONE", attemptId: outcome.attemptId });
   });
 
+  it("persists the attempt identity before sending the prompt", async () => {
+    const gateway = new FakeGateway(validResult);
+    const observed: string[] = [];
+    const outcome = await executeStageAttempt(gateway, { ...request(), onAttemptStarted: async (identity) => { observed.push(`${identity.sessionId}:${identity.stageExecutionId}:${identity.attemptId}`); expect(gateway.prompts).toHaveLength(0); } });
+    expect(observed).toEqual([`new-session:execution-1:${outcome.attemptId}`]);
+  });
+
   it("resumes an existing session without creating a new one", async () => {
     const gateway = new FakeGateway(validResult);
     const outcome = await executeStageAttempt(gateway, request("existing-session"));

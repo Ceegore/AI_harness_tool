@@ -16,6 +16,7 @@ export interface FinalAuditRunnerInput {
   readonly phasePackets: readonly PhasePacket[];
   readonly finalVerificationResults: readonly string[];
   readonly initialProgress?: FinalAuditProgress;
+  readonly onAttemptStarted?: (identity: { stageExecutionId: string; attemptId: string; sessionId: string }) => Promise<void>;
   readonly onProgress: (progress: FinalAuditProgress, result?: FinalAuditResult) => Promise<void>;
 }
 
@@ -34,6 +35,7 @@ export async function runFinalAudit(input: FinalAuditRunnerInput): Promise<Final
     await input.onProgress(progress);
     const outcome = await executeFinalAuditAttempt(input.gateway, {
       auditKind: "PHASE_REGRESSION", phaseId, model: input.config.models.finalAudit, agent: "audit",
+      ...(input.onAttemptStarted === undefined ? {} : { onAttemptStarted: input.onAttemptStarted }),
       prompt: (identity) => buildFinalRegressionAuditPrompt({ ...identity, packet, finalVerificationResults: input.finalVerificationResults })
     });
     if (outcome.incomplete || outcome.result === null) throw new Error(`Final regression audit for ${phaseId} returned no valid completion result.`);
@@ -55,6 +57,7 @@ export async function runFinalAudit(input: FinalAuditRunnerInput): Promise<Final
   }));
   const outcome = await executeFinalAuditAttempt(input.gateway, {
     auditKind: "CROSS_PHASE", phaseId: null, model: input.config.models.finalAudit, agent: "audit",
+    ...(input.onAttemptStarted === undefined ? {} : { onAttemptStarted: input.onAttemptStarted }),
     prompt: (identity) => buildCrossPhaseAuditPrompt({ ...identity, authorityPolicy: input.config.projectSpec.authorityPolicy, globalContext, crossPhaseAuditContext: crossPacket.excerpts, phases, finalVerificationResults: input.finalVerificationResults, inspectablePaths: input.phasePackets.flatMap((packet) => packet.supportMaterials) })
   });
   if (outcome.incomplete || outcome.result === null) throw new Error("Cross-phase final audit returned no valid completion result.");
