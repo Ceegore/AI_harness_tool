@@ -6,7 +6,10 @@ export class SdkOpenCodeGateway implements OpenCodeGateway {
   private readonly client: OpencodeClient;
   public constructor(baseUrl: string, private readonly directory: string) { this.client = createOpencodeClient({ baseUrl, directory }); }
   public async health(): Promise<boolean> { try { await this.projectPath(); return true; } catch { return false; } }
-  public async projectPath(): Promise<string> { const result = await this.client.path.get({ query: { directory: this.directory } }); return requireData(result, "OpenCode path query") as string; }
+  public async projectPath(): Promise<string> {
+    const result = requireData(await this.client.path.get({ query: { directory: this.directory } }), "OpenCode path query");
+    return projectDirectory(result);
+  }
   public async listProviders(): Promise<unknown> { return requireData(await this.client.provider.list({}), "OpenCode provider listing"); }
   public async effectiveState(): Promise<EffectiveOpenCodeState> {
     const query = { directory: this.directory };
@@ -37,6 +40,14 @@ export class SdkOpenCodeGateway implements OpenCodeGateway {
   }
   public async abort(sessionId: string): Promise<void> { requireData(await this.client.session.abort({ path: { id: sessionId }, query: { directory: this.directory } }), "OpenCode abort"); }
   public async close(): Promise<void> { await this.client.instance.dispose({}); }
+}
+
+function projectDirectory(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "object" && value !== null && typeof (value as { directory?: unknown }).directory === "string") {
+    return (value as { directory: string }).directory;
+  }
+  throw new HarnessError("BLOCKED", "fatal", "OpenCode path query returned no project directory.");
 }
 
 function requireData(result: { data: unknown; error: unknown }, action: string): unknown {

@@ -6,6 +6,7 @@ import { checkConfiguredPhaseRange, checkOpenCodeCompatibility, checkOpenCodeIso
 import type { HarnessConfig } from "../../src/config/schema.js";
 import type { ProjectMap } from "../../src/project/schema.js";
 import type { OpenCodeCliProbe } from "../../src/opencode/cli.js";
+import { hasPureCapability } from "../../src/opencode/cli.js";
 
 const roots: string[] = [];
 const config = (startPhase: string | null, stopAfterPhase: string | null, allowPartialRun = true): HarnessConfig => ({
@@ -41,6 +42,10 @@ describe("doctor readiness checks", () => {
   it("reports an incompatible OpenCode major through the compatibility check", async () => {
     const result = await checkOpenCodeCompatibility(async () => ({ version: "2.0.0", help: "--pure" }) as OpenCodeCliProbe);
     expect(result).toMatchObject({ passed: false, name: "OpenCode compatibility" });
+  });
+
+  it("recognizes ANSI-formatted pure capability help", () => {
+    expect(hasPureCapability("\u001b[36m--pure\u001b[0m  run without external plugins")).toBe(true);
   });
 });
 

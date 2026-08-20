@@ -12,7 +12,16 @@ export async function probeOpenCodeCli(executable = "opencode"): Promise<OpenCod
   if (versionResult.exitCode !== 0 || helpResult.exitCode !== 0) throw new HarnessError("BLOCKED", "fatal", "OpenCode CLI is unavailable or did not respond to read-only capability probes.", { executable, versionError: versionResult.stderr, helpError: helpResult.stderr });
   const version = versionResult.stdout.trim();
   if (!version) throw new HarnessError("BLOCKED", "fatal", "OpenCode CLI did not provide a version.");
-  return { executable, version, pureSupported: /(?:^|\s)--pure(?:\s|,|$)/m.test(helpResult.stdout) };
+  return { executable, version, pureSupported: hasPureCapability(`${helpResult.stdout}\n${helpResult.stderr}`) };
+}
+
+/** OpenCode colorizes help in some terminals, so normalize ANSI control sequences before probing flags. */
+export function hasPureCapability(helpOutput: string): boolean {
+  return stripAnsi(helpOutput).includes("--pure");
+}
+
+function stripAnsi(value: string): string {
+  return value.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, "g"), "");
 }
 
 export function assertSupportedOpenCodeCli(probe: OpenCodeCliProbe): void {
