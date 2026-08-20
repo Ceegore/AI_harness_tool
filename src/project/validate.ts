@@ -30,6 +30,11 @@ function validateStructure(projectMap: ProjectMap, config: HarnessConfig): void 
   } else if (compilation.unresolvedGlobalIssues.length === 0) throw invalid("BLOCKED maps must include an unresolved global issue.");
   const profiles = new Set(Object.keys(config.verification.profiles));
   for (const phase of phases) for (const id of phase.additionalVerificationProfiles) if (!profiles.has(id)) throw invalid(`Phase ${phase.id} references unknown verification profile ${id}.`);
+  const phaseIds = new Set(phases.map((phase) => phase.id));
+  for (const limitation of config.acceptedLimitations) {
+    if (limitation.scope === "all") continue;
+    for (const phaseId of limitation.scope) if (!phaseIds.has(phaseId)) throw invalid(`Accepted limitation ${limitation.id} references unknown phase: ${phaseId}`);
+  }
 }
 
 async function validateReferences(projectRoot: string, projectMap: ProjectMap, config: HarnessConfig): Promise<void> {

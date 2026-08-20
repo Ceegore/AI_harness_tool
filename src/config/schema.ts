@@ -96,7 +96,9 @@ export const HarnessConfigSchema = z.object({
   }
   const defaults = config.verification.defaultProfiles.flatMap((id) => config.verification.profiles[id] ?? []);
   if (!defaults.some((command) => command.required)) context.addIssue({ code: "custom", message: "At least one default verification command must be required." });
-  const commands = new Set(Object.values(config.verification.profiles).flat().map((command) => command.id));
+  const commandIds = Object.values(config.verification.profiles).flat().map((command) => command.id);
+  const commands = new Set(commandIds);
+  if (commands.size !== commandIds.length) context.addIssue({ code: "custom", message: "Verification command IDs must be unique across profiles." });
   const limitationIds = new Set<string>();
   for (const limitation of config.acceptedLimitations) {
     if (limitationIds.has(limitation.id)) context.addIssue({ code: "custom", message: `Duplicate accepted limitation ID: ${limitation.id}` });

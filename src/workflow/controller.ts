@@ -5,6 +5,7 @@ import { type OpenCodeGateway } from "../opencode/types.js";
 import { type PhasePacket } from "../project/materialize.js";
 import { executeStageAttempt } from "../stages/executor.js";
 import { type VerificationResult, runVerification } from "../verification/runner.js";
+import { acceptedLimitationId, annotateAcceptedLimitations } from "../verification/limitations.js";
 import { createPhaseState, transitionPhase } from "./state-machine.js";
 import { type PhaseMachineState } from "./types.js";
 
@@ -79,8 +80,8 @@ export async function runPhaseController(input: PhaseControllerInput, dependenci
       continue;
     }
     if (state.stage === "VERIFY") {
-      const results = await verify(input.projectRoot, input.config, input.packet.verificationProfiles);
-      const failed = results.filter((result) => result.required && result.outcome === "FAIL" && !isAcceptedDeferred(input.config, result, input.packet.phase.id));
+      const results = annotateAcceptedLimitations(input.config, await verify(input.projectRoot, input.config, input.packet.verificationProfiles), input.packet.phase.id);
+      const failed = results.filter((result) => result.required && result.outcome === "FAIL" && acceptedLimitationId(input.config, result, input.packet.phase.id) === undefined);
       await advance({ type: "VERIFY_RESULT", verdict: failed.length === 0 ? "PASS" : "FAIL", message: verificationSummary(results) });
       continue;
     }
@@ -115,5 +116,4 @@ function resultTransition(result: CompletionResult) {
   if (result.stage === "REPAIR") return { type: "REPAIR_RESULT" as const, verdict: result.verdict, message: result.summary };
   throw new Error(`Unexpected stage completion: ${result.stage}`);
 }
-function isAcceptedDeferred(config: HarnessConfig, result: VerificationResult, phaseId: string): boolean { return result.status === "DEFERRED" && result.deferredReason === "UNAVAILABLE" && config.acceptedLimitations.some((limitation) => limitation.effect === "defer_if_unavailable" && limitation.verificationCommands.includes(result.id) && (limitation.scope === "all" || limitation.scope.includes(phaseId))); }
-function verificationSummary(results: VerificationResult[]): string { return results.map((result) => `${result.id}: ${result.status}`).join(", "); }
+function verificationSummary(results: VerificationResult[]): string { return results.map((result) => `${result.id}: ${result.status}${result.deferredByLimitationId === undefined ? "" : ` (${result.deferredByLimitationId})`}`).join(", "); }

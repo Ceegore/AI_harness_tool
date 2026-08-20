@@ -11,6 +11,7 @@ import { materializePhasePacket } from "../project/materialize.js";
 import { type ProjectMap } from "../project/schema.js";
 import { runFinalAudit } from "../final-audit/runner.js";
 import { runVerification, type VerificationResult } from "../verification/runner.js";
+import { acceptedLimitationId, annotateAcceptedLimitations } from "../verification/limitations.js";
 import { runDirectory, runtimeRoot } from "../runtime/paths.js";
 import { RuntimeStore } from "../runtime/store.js";
 import { assertRunManifestFresh, createRunManifest, writeRunManifest } from "../runtime/manifest.js";
@@ -86,7 +87,7 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
     }
     state = { ...state, phaseId: null, stage: "VERIFY", stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
     await store.writeState(state);
-    const finalVerification = await runVerification(projectRoot, config, config.verification.finalProfiles);
+    const finalVerification = annotateAcceptedLimitations(config, await runVerification(projectRoot, config, config.verification.finalProfiles), "all");
     const verificationEvidence = finalVerification.map(formatVerificationResult);
     await store.event({ timestamp: new Date().toISOString(), type: "FINAL_VERIFICATION", message: "Final verification completed.", details: { results: finalVerification } });
     if (hasUnacceptedRequiredVerificationFailure(config, finalVerification)) {
@@ -260,7 +261,7 @@ async function continueResumedRun(input: ResumeContinuationInput): Promise<RunSt
 async function completeFinalRun(projectRoot: string, config: HarnessConfig, map: ProjectMap, gateway: SdkOpenCodeGateway, repository: Awaited<ReturnType<typeof discoverRepository>>, store: RuntimeStore, initialState: RunState, phasePackets: readonly Awaited<ReturnType<typeof materializePhasePacket>>[], eventPrefix = ""): Promise<RunState> {
   let state: RunState = { ...initialState, phaseId: null, stage: "VERIFY", stageExecutionId: null, activeAttemptId: null, activeSessionId: null };
   await store.writeState(state);
-  const verification = await runVerification(projectRoot, config, config.verification.finalProfiles);
+  const verification = annotateAcceptedLimitations(config, await runVerification(projectRoot, config, config.verification.finalProfiles), "all");
   await store.event({ timestamp: new Date().toISOString(), type: `${eventPrefix}FINAL_VERIFICATION`, message: "Final verification completed.", details: { results: verification } });
   if (hasUnacceptedRequiredVerificationFailure(config, verification)) {
     state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass." } };
@@ -301,7 +302,7 @@ async function resumeFinalAudit(projectRoot: string, config: HarnessConfig, map:
     gateway = new SdkOpenCodeGateway(server.url, projectRoot);
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
     selectCompletionTransport(config.completionProtocol, await gateway.completionCapabilities());
-    const verification = await runVerification(projectRoot, config, config.verification.finalProfiles);
+    const verification = annotateAcceptedLimitations(config, await runVerification(projectRoot, config, config.verification.finalProfiles), "all");
     if (hasUnacceptedRequiredVerificationFailure(config, verification)) {
       state = { ...state, status: "BLOCKED", stage: null, latestError: { code: "FINAL_VERIFICATION_FAILED", message: "One or more required final verification commands did not pass during audit resume." } };
       await store.writeState(state);
@@ -392,7 +393,7 @@ function formatVerificationResult(result: VerificationResult): string {
   return `${result.id}: ${result.status} (${duration})${result.timedOut ? "; timed out" : ""}${result.output ? ` — ${result.output.slice(0, 500)}` : ""}`;
 }
 function hasUnacceptedRequiredVerificationFailure(config: HarnessConfig, results: readonly VerificationResult[]): boolean {
-  return results.some((result) => result.required && result.status !== "PASS" && !(result.status === "DEFERRED" && result.deferredReason === "UNAVAILABLE" && config.acceptedLimitations.some((limitation) => limitation.effect === "defer_if_unavailable" && limitation.scope === "all" && limitation.verificationCommands.includes(result.id))));
+  return results.some((result) => result.required && result.status !== "PASS" && acceptedLimitationId(config, result, "all") === undefined);
 }
 
 class RunStoppedError extends Error {}

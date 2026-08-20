@@ -4,7 +4,7 @@ import { type HarnessConfig } from "../config/schema.js";
 
 export interface VerificationResult {
   id: string; name: string; command: string; required: boolean; exitCode: number | null;
-  status: "PASS" | "FAIL" | "DEFERRED"; outcome: "PASS" | "FAIL"; timedOut: boolean; deferredReason?: "UNAVAILABLE" | "CONFIG_ERROR";
+  status: "PASS" | "FAIL" | "DEFERRED"; outcome: "PASS" | "FAIL"; timedOut: boolean; deferredReason?: "UNAVAILABLE" | "CONFIG_ERROR"; deferredByLimitationId?: string;
   unavailableReason?: string; output: string; durationMs: number;
 }
 
