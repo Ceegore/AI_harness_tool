@@ -13,6 +13,7 @@ import { runFinalAudit } from "../final-audit/runner.js";
 import { runVerification, type VerificationResult } from "../verification/runner.js";
 import { runDirectory, runtimeRoot } from "../runtime/paths.js";
 import { RuntimeStore } from "../runtime/store.js";
+import { assertRunManifestFresh, createRunManifest, writeRunManifest } from "../runtime/manifest.js";
 import { acquireRuntimeLock } from "../runtime/lock.js";
 import { latestRun } from "../runtime/control.js";
 import { type RunState } from "../runtime/types.js";
@@ -33,12 +34,14 @@ export async function runProject(projectRoot: string, config: HarnessConfig, map
   const runtimeLocation = await runtimeRoot(projectRoot, config);
   const runtimeLock = await acquireRuntimeLock(runtimeLocation, runId);
   runtimeLock.startHeartbeat();
-  const store = new RuntimeStore(runDirectory(runtimeLocation, runId));
+  const runLocation = runDirectory(runtimeLocation, runId);
+  const store = new RuntimeStore(runLocation);
   let state: RunState = { schemaVersion: 1, runId, projectRoot, status: "RUNNING", phaseId: null, stage: null, stageExecutionId: null, activeAttemptId: null, activeSessionId: null, paused: false, stopRequested: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), baselineHeadCommit: head.commit, latestObservedHeadCommit: head.commit, latestError: null };
   let server: ManagedServer | null = null;
   let gateway: SdkOpenCodeGateway | null = null;
   try {
     await store.initialize(state);
+    await writeRunManifest(runLocation, await createRunManifest(projectRoot, config, runId));
     server = await startManagedServer(projectRoot, config);
     gateway = new SdkOpenCodeGateway(server.url, projectRoot);
     await verifyManagedOpenCodeBaseline(gateway, projectRoot);
@@ -134,6 +137,7 @@ export async function resumeProject(projectRoot: string, config: HarnessConfig, 
   if (globalInstructions.blocked) throw new Error(`OpenCode global instruction preflight blocked: ${globalInstructions.findings.map((finding) => finding.path).join(", ")}`);
   assertSupportedOpenCodeCli(await probeOpenCodeCli());
   const active = await latestRun(projectRoot, config, runId);
+  await assertRunManifestFresh(active.directory, projectRoot, config, active.state.runId);
   let state = active.state;
   if (state.status !== "RUNNING" || state.stage === null) throw new Error("No active resumable stage exists for this run.");
   if (state.stage === "FINAL_AUDIT") return resumeFinalAudit(projectRoot, config, map, active.directory, state);
